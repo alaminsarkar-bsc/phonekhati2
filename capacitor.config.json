@@ -1,6 +1,6 @@
 {
   "appId": "com.phonekhati.app",
-  "appName": "ফোন খাঁটি",
+  "appName": "PhoneKhati",
   "webDir": "dist",
   "backgroundColor": "#060A10",
   "server": {

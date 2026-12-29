@@ -102,7 +102,10 @@ public class PhoneKhatiNativeBridge {
             json.put("socModel", soc);
             json.put("androidVersion", Build.VERSION.RELEASE != null ? Build.VERSION.RELEASE : "Unknown");
             json.put("sdkInt", Build.VERSION.SDK_INT);
-            json.put("securityPatch", Build.VERSION.SECURITY_PATCH != null ? Build.VERSION.SECURITY_PATCH : "Unknown");
+            String secPatch = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Build.VERSION.SECURITY_PATCH != null)
+                ? Build.VERSION.SECURITY_PATCH
+                : "Unknown";
+            json.put("securityPatch", secPatch);
 
             // 2. Exact RAM Info
             ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
@@ -165,7 +168,7 @@ public class PhoneKhatiNativeBridge {
                     WindowManager wm = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
                     if (wm != null) display = wm.getDefaultDisplay();
                 }
-                if (display != null) {
+                if (display != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     List<Integer> unique = new ArrayList<>();
                     for (Display.Mode m : display.getSupportedModes()) {
                         int hz = Math.round(m.getRefreshRate());
