@@ -28,6 +28,7 @@ import {
   statusLabelBn,
   statusTextColor,
 } from '../utils/diagnostics';
+import { nativeSavePng, nativeShareText } from '../utils/nativeBridge';
 import { AdSlot } from './AdSlot';
 
 interface ReportCardViewProps {
@@ -64,6 +65,7 @@ export function ReportCardView({
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copied, setCopied] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [pngSavedMsg, setPngSavedMsg] = useState('');
   const [selectedReport, setSelectedReport] = useState<SavedReport | null>(null);
 
   const summary = computeWeightedScore(results);
@@ -108,6 +110,11 @@ export function ReportCardView({
     const base = window.location.origin + window.location.pathname;
     const url = `${base}#verify=${encoded}`;
     const text = `ফোন খাঁটি রিপোর্ট (${activeReport.id})\nডিভাইস: ${activeReport.deviceLabel}\nস্কোর: ${activeReport.overallScore}/100 (${activeReport.passedCount}/${activeReport.testedCount} পাস)\nযাচাই লিংক: ${url}`;
+    if (nativeShareText(`ফোন খাঁটি রিপোর্ট ${activeReport.id}`, text)) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2200);
+      return;
+    }
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
@@ -226,10 +233,19 @@ export function ReportCardView({
       1138
     );
 
+    const fileName = `PhoneKhati-${activeReport.id}.png`;
+    const dataUrl = canvas.toDataURL('image/png');
+    if (nativeSavePng(dataUrl, fileName)) {
+      setPngSavedMsg('গ্যালারিতে সেভ হয়েছে (Pictures/PhoneKhati)');
+      setTimeout(() => setPngSavedMsg(''), 3500);
+      return;
+    }
     const link = document.createElement('a');
-    link.download = `PhoneKhati-${activeReport.id}.png`;
-    link.href = canvas.toDataURL('image/png');
+    link.download = fileName;
+    link.href = dataUrl;
     link.click();
+    setPngSavedMsg('ডাউনলোড শুরু হয়েছে');
+    setTimeout(() => setPngSavedMsg(''), 2500);
   };
 
   return (
@@ -352,7 +368,7 @@ export function ReportCardView({
                 className="min-h-[42px] inline-flex items-center gap-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 px-4 py-2 text-sm font-semibold text-slate-950 cursor-pointer whitespace-nowrap"
               >
                 <Download className="w-4 h-4" />
-                PNG কার্ড ডাউনলোড
+                {pngSavedMsg ? 'সেভ হয়েছে!' : 'PNG কার্ড সেভ'}
               </button>
 
               <button

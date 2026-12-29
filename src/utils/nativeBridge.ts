@@ -37,6 +37,11 @@ export interface NativeHardwareSnapshot {
 
 interface PhoneKhatiNativeGlobal {
   getHardwareSnapshot?: () => string;
+  speak?: (text: string) => void;
+  stopSpeak?: () => void;
+  savePngReport?: (dataUrl: string, fileName: string) => boolean;
+  saveJsonFile?: (jsonText: string, fileName: string) => boolean;
+  shareText?: (title: string, text: string) => void;
 }
 
 declare global {
@@ -63,4 +68,62 @@ export function readNativeHardwareSnapshot(): NativeHardwareSnapshot | null {
   } catch {
     return null;
   }
+}
+
+export function nativeSpeak(text: string): boolean {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.speak === 'function') {
+    try {
+      window.PhoneKhatiNative.speak(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function nativeStopSpeak(): boolean {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.stopSpeak === 'function') {
+    try {
+      window.PhoneKhatiNative.stopSpeak();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function nativeSavePng(dataUrl: string, fileName: string): boolean {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.savePngReport === 'function') {
+    try {
+      return Boolean(window.PhoneKhatiNative.savePngReport(dataUrl, fileName));
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function nativeSaveJson(jsonText: string, fileName: string): boolean {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.saveJsonFile === 'function') {
+    try {
+      return Boolean(window.PhoneKhatiNative.saveJsonFile(jsonText, fileName));
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function nativeShareText(title: string, text: string): boolean {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.shareText === 'function') {
+    try {
+      window.PhoneKhatiNative.shareText(title, text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }

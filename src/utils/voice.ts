@@ -1,11 +1,19 @@
-// Bengali Voice Guidance utility using Web Speech API (zero external keys)
+// Bengali Voice Guidance utility:
+// 1. Inside Android APK -> uses real native Android TextToSpeech (bn-BD / bn-IN)
+// 2. Inside Web Browser -> uses Web Speech API speechSynthesis
+
+import { nativeSpeak, nativeStopSpeak } from './nativeBridge';
 
 export function isSpeechSupported(): boolean {
-  return typeof window !== 'undefined' && 'speechSynthesis' in window;
+  return (
+    typeof window !== 'undefined' &&
+    (typeof window.PhoneKhatiNative?.speak === 'function' || 'speechSynthesis' in window)
+  );
 }
 
 export function stopSpeaking(): void {
-  if (!isSpeechSupported()) return;
+  if (nativeStopSpeak()) return;
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
   try {
     window.speechSynthesis.cancel();
   } catch {
@@ -14,7 +22,7 @@ export function stopSpeaking(): void {
 }
 
 export function pickBengaliVoice(): SpeechSynthesisVoice | null {
-  if (!isSpeechSupported()) return null;
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
   const voices = window.speechSynthesis.getVoices();
   if (!voices.length) return null;
   return (
@@ -31,7 +39,17 @@ export function speakBn(
   enabled: boolean,
   onEnd?: () => void
 ): void {
-  if (!enabled || !isSpeechSupported()) {
+  if (!enabled) {
+    onEnd?.();
+    return;
+  }
+
+  // Prefer native Android TextToSpeech inside APK (WebView has no speechSynthesis)
+  if (nativeSpeak(text)) {
+    return;
+  }
+
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
     onEnd?.();
     return;
   }

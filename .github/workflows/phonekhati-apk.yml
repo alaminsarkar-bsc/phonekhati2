@@ -39,12 +39,19 @@ jobs:
           npx cap add android
           npx cap sync android
 
-      - name: 6. Inject PhoneKhati native hardware bridge & permissions
+      - name: 6. Inject PhoneKhati native bridge, launcher icon & permissions
         run: |
           TARGET_DIR="android/app/src/main/java/com/phonekhati/app"
           mkdir -p "$TARGET_DIR"
           cp android-native-bridge/PhoneKhatiNativeBridge.java "$TARGET_DIR/"
           cp android-native-bridge/MainActivity.java "$TARGET_DIR/"
+          if [ -d "android-native-bridge/res" ]; then
+            rm -f android/app/src/main/res/drawable/ic_launcher_background.xml
+            rm -f android/app/src/main/res/drawable-v24/ic_launcher_foreground.xml
+            rm -f android/app/src/main/res/drawable/ic_launcher_foreground.xml
+            cp -rf android-native-bridge/res/* android/app/src/main/res/
+            echo "Custom PhoneKhati launcher icons injected cleanly."
+          fi
           node -e '
             const fs = require("fs");
             const p = "android/app/src/main/AndroidManifest.xml";
@@ -62,11 +69,17 @@ jobs:
                 add += `    <uses-permission android:name="${perm}" />\n`;
               }
             }
+            if (!xml.includes("WRITE_EXTERNAL_STORAGE")) {
+              add += `    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />\n`;
+            }
+            if (!xml.includes("TTS_SERVICE")) {
+              add += `    <queries>\n        <intent>\n            <action android:name="android.intent.action.TTS_SERVICE" />\n        </intent>\n    </queries>\n`;
+            }
             if (add) {
               xml = xml.replace("</manifest>", add + "</manifest>");
               fs.writeFileSync(p, xml, "utf8");
             }
-            console.log("Permissions injected cleanly.");
+            console.log("Permissions and TTS query injected cleanly.");
           '
 
       - name: 7. Accept Android SDK licenses & build APK

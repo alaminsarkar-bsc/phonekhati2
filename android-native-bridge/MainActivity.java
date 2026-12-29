@@ -11,6 +11,8 @@ import android.webkit.WebView;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
+    private PhoneKhatiNativeBridge nativeBridge;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -41,10 +43,16 @@ public class MainActivity extends BridgeActivity {
             settings.setDatabaseEnabled(true);
             settings.setMediaPlaybackRequiresUserGesture(false);
 
-            webView.addJavascriptInterface(
-                new PhoneKhatiNativeBridge(this),
-                "PhoneKhatiNative"
-            );
+            nativeBridge = new PhoneKhatiNativeBridge(this);
+            webView.addJavascriptInterface(nativeBridge, "PhoneKhatiNative");
         }
+    }
+
+    @Override
+    public void onDestroy() {
+        if (nativeBridge != null) {
+            nativeBridge.shutdown();
+        }
+        super.onDestroy();
     }
 }

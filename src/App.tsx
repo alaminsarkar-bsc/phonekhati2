@@ -57,6 +57,7 @@ import { MemoryStorageTest } from './components/tests/MemoryStorageTest';
 import { AutoPilotRunner } from './components/AutoPilotRunner';
 import { DeviceInfoView } from './components/DeviceInfoView';
 import roboticScannerImg from './assets/images/robotic_phone_scanner_1798570362600.jpg';
+import appIconMark from './assets/images/phonekhati_icon_mark.png';
 
 const STORAGE_KEY_RESULTS = 'pk_results_v1';
 const STORAGE_KEY_HISTORY = 'pk_history_v1';
@@ -245,13 +246,18 @@ export default function App() {
       {/* Zone-contracted 3-zone Top Navigation Bar */}
       <header className="sticky top-0 z-40 h-14 bg-[#060A10]/90 backdrop-blur-md border-b border-slate-800/80">
         <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-8">
-          {/* Zone 1: Single wordmark text element */}
+          {/* Zone 1: Compact app icon + wordmark */}
           <button
             type="button"
             onClick={() => switchTab('scan')}
-            className="text-lg font-bold tracking-tight text-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+            className="flex items-center gap-2.5 text-lg font-bold tracking-tight text-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            ফোন খাঁটি
+            <img
+              src={appIconMark}
+              alt="ফোন খাঁটি আইকন"
+              className="w-7 h-7 rounded-lg ring-1 ring-cyan-500/30 object-cover shrink-0"
+            />
+            <span>ফোন খাঁটি</span>
           </button>
 
           {/* Zone 2: 4 concise single-line nav links (desktop) */}
@@ -290,121 +296,95 @@ export default function App() {
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-24 md:pb-12">
         {tab === 'scan' && (
           <div className="space-y-8">
-            {/* Hero Split — Dynamic Robotic Lab */}
-            <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-              <div className="lg:col-span-6 flex flex-col justify-between gap-6 py-2">
-                <div className="space-y-4">
-                  <div className="text-xs font-mono text-cyan-400 tracking-wide">
-                    {deviceInfo.label} · {deviceInfo.screen} · {deviceInfo.dpr}
-                  </div>
-                  <h1 className="text-3xl sm:text-4xl lg:text-[42px] font-bold leading-[1.18] text-slate-50 text-balance">
-                    ফোনের আসল স্বাস্থ্য যাচাই করুন রোবটিক অটো-স্ক্যানে
-                  </h1>
-                  <p className="text-sm sm:text-base text-slate-400 leading-relaxed max-w-xl">
-                    এক ক্লিকেই বাংলা ভয়েস নির্দেশনাসহ একে একে সব পরীক্ষা—RAM ও eMMC/UFS অ্যান্টি-ফেক স্ট্রেস টেস্ট, অটো অডিও লুপব্যাক, টাচ, ডিসপ্লে ও ক্যামেরা—নিজেই রান করে QR রিপোর্ট কার্ড তৈরি করুন।
-                  </p>
-                </div>
-
-                {/* Primary Controls */}
-                <div className="space-y-3">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={startAutoPilot}
-                      className="min-h-[46px] inline-flex items-center gap-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 px-5 py-2.5 text-sm font-semibold text-slate-950 transition-colors cursor-pointer whitespace-nowrap"
-                    >
-                      <Scan className="w-4 h-4" />
-                      অটো-পাইলট স্ক্যান শুরু করুন
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => switchTab('report')}
-                      className="min-h-[46px] inline-flex items-center gap-2 rounded-lg border border-slate-700 hover:border-cyan-500/50 bg-[#0C121B] px-4 py-2.5 text-sm font-medium text-slate-200 transition-colors cursor-pointer whitespace-nowrap"
-                    >
-                      <FileBadge2 className="w-4 h-4 text-cyan-400" />
-                      রিপোর্ট ও QR দেখুন
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setSoundEnabled((s) => !s)}
-                      aria-label={soundEnabled ? 'ভয়েস ও শব্দ বন্ধ করুন' : 'ভয়েস ও শব্দ চালু করুন'}
-                      className="min-h-[46px] min-w-[46px] inline-flex items-center justify-center rounded-lg border border-slate-800 bg-[#0C121B] text-slate-300 hover:text-cyan-300 cursor-pointer"
-                    >
-                      {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-                    </button>
-                  </div>
-                  <p className="text-xs text-slate-400">
-                    {soundEnabled
-                      ? 'বাংলা ভয়েস গাইড চালু — অনুমতি লাগলে অ্যাপ নিজেই কথা বলে জানাবে।'
-                      : 'ভয়েস ও সাউন্ড মিউট আছে।'}
-                  </p>
-                </div>
-              </div>
-
-              {/* Right visual stage: Studio scanner hardware photo with active laser sweep */}
-              <div className="lg:col-span-6 reticle-frame rounded-2xl border border-slate-800 bg-[#0C121B] overflow-hidden relative min-h-[260px] flex">
+            {/* Compact Native-App Diagnostic Cockpit */}
+            <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+              <div className="lg:col-span-7 reticle-frame rounded-2xl border border-slate-800 bg-[#0C121B] overflow-hidden relative min-h-[190px] sm:min-h-[215px] flex">
                 <img
                   src={roboticScannerImg}
-                  alt="ফোন খাঁটি রোবটিক ডায়াগনস্টিক স্ক্যানার"
+                  alt="ফোন খাঁটি রোবটিক স্ক্যানার"
                   referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
+                  className="w-full h-full object-cover opacity-80"
                 />
                 {/* Robotic bidirectional optical sweep beam (down then back up) */}
                 <div
                   className={`pointer-events-none absolute inset-0 flex items-center animate-scan-sweep ${
-                    autoPilotOpen ? 'opacity-100' : 'opacity-80'
+                    autoPilotOpen ? 'opacity-100' : 'opacity-85'
                   }`}
                 >
-                  <div className="w-full h-16 laser-beam-core relative flex items-center">
+                  <div className="w-full h-14 laser-beam-core relative flex items-center">
                     <div className="w-full h-[1.5px] bg-cyan-300 shadow-[0_0_12px_rgba(34,211,238,0.85)]" />
                   </div>
                 </div>
-                <div className="absolute inset-0 bg-gradient-to-t from-[#060A10]/90 via-transparent to-transparent" />
-                <div className="absolute bottom-4 left-4 right-4 flex items-end justify-between gap-4">
-                  <div>
-                    <div className="text-xs text-slate-300">সক্রিয় স্কোর</div>
-                    <div className="font-mono tabular-nums text-2xl font-bold text-slate-50">
-                      {summary.testedCount > 0 ? `${summary.score}/100` : '--/100'}
+                <div className="absolute inset-0 bg-gradient-to-t from-[#060A10]/95 via-[#060A10]/35 to-[#060A10]/35" />
+
+                <div className="absolute inset-0 p-4 sm:p-5 flex flex-col justify-between">
+                  <div className="flex items-center justify-between gap-2 text-xs font-mono text-cyan-300">
+                    <span className="truncate">{deviceInfo.label}</span>
+                    <span className="tabular-nums shrink-0">{deviceInfo.screen}</span>
+                  </div>
+
+                  <div className="flex items-end justify-between gap-4">
+                    <div>
+                      <div className="text-[11px] text-slate-300">হেলথ স্কোর</div>
+                      <div className="font-mono tabular-nums text-4xl sm:text-5xl font-bold text-slate-50 leading-none mt-1">
+                        {summary.testedCount > 0 ? summary.score : '--'}
+                        <span className="text-base text-slate-400 font-normal">/100</span>
+                      </div>
+                    </div>
+                    <div className="text-right font-mono tabular-nums text-xs text-slate-300 space-y-0.5">
+                      <div>{summary.testedCount}/{TEST_META.length} সম্পন্ন</div>
+                      <div className="text-emerald-400">{summary.passedCount} পাস</div>
                     </div>
                   </div>
-                  <div className="text-right font-mono tabular-nums text-xs text-slate-300">
-                    <div>{summary.testedCount}/{TEST_META.length} পরীক্ষা</div>
-                    <div className="text-emerald-400">{summary.passedCount} পাস</div>
-                  </div>
                 </div>
               </div>
-            </section>
 
-            {/* Full-width 4-column device readout strip */}
-            <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-              <div className="rounded-xl border border-slate-800 bg-[#0C121B] px-4 py-3.5">
-                <div className="text-[11px] text-slate-400">ডিভাইস ও প্ল্যাটফর্ম</div>
-                <div className="font-mono tabular-nums text-sm sm:text-base font-semibold text-slate-100 mt-1 truncate">
-                  {deviceInfo.platform}
+              <div className="lg:col-span-5 rounded-2xl border border-slate-800 bg-[#0C121B] p-4 sm:p-5 flex flex-col justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={startAutoPilot}
+                  className="min-h-[54px] w-full inline-flex items-center justify-center gap-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 px-5 py-3 text-base font-bold text-slate-950 transition-colors cursor-pointer"
+                >
+                  <Scan className="w-5 h-5" />
+                  অটো-পাইলট স্ক্যান
+                </button>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => switchTab('report')}
+                    className="min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl border border-slate-700 hover:border-cyan-500/50 bg-[#070C14] px-3 py-2 text-xs sm:text-sm font-medium text-slate-200 cursor-pointer whitespace-nowrap"
+                  >
+                    <FileBadge2 className="w-4 h-4 text-cyan-400" />
+                    QR রিপোর্ট
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSoundEnabled((s) => !s)}
+                    className={`min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl border px-3 py-2 text-xs sm:text-sm font-medium cursor-pointer whitespace-nowrap ${
+                      soundEnabled
+                        ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300'
+                        : 'border-slate-700 bg-[#070C14] text-slate-400'
+                    }`}
+                  >
+                    {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+                    {soundEnabled ? 'ভয়েস চালু' : 'মিউট'}
+                  </button>
                 </div>
-              </div>
-              <div className="rounded-xl border border-slate-800 bg-[#0C121B] px-4 py-3.5">
-                <div className="text-[11px] text-slate-400">স্ক্রিন ও মাল্টি-টাচ</div>
-                <div className="font-mono tabular-nums text-sm sm:text-base font-semibold text-slate-100 mt-1">
-                  {deviceInfo.screen} · {deviceInfo.touchPoints || 0}pt
-                </div>
-              </div>
-              <div className="rounded-xl border border-slate-800 bg-[#0C121B] px-4 py-3.5">
-                <div className="text-[11px] text-slate-400">প্রসেসর ও মেমোরি</div>
-                <div className="font-mono tabular-nums text-sm sm:text-base font-semibold text-slate-100 mt-1">
-                  {deviceInfo.cores} · {deviceInfo.memory}
-                </div>
-              </div>
-              <div className="rounded-xl border border-slate-800 bg-[#0C121B] px-4 py-3.5">
-                <div className="text-[11px] text-slate-400">বর্তমান প্যাকেজ</div>
-                <div className="text-sm sm:text-base font-semibold text-cyan-300 mt-1">
-                  {plan === 'free'
-                    ? 'ফ্রি (হালকা অ্যাড)'
-                    : plan === 'pro'
-                    ? 'প্রো (বিজ্ঞাপনমুক্ত)'
-                    : 'শপ ভেরিফায়েড'}
+
+                <div className="grid grid-cols-3 gap-2 pt-1 text-center font-mono tabular-nums text-[11px] text-slate-400">
+                  <div className="rounded-lg bg-[#070C14] border border-slate-800/80 py-2">
+                    <div className="text-slate-200 font-semibold">{deviceInfo.platform}</div>
+                    <div>OS</div>
+                  </div>
+                  <div className="rounded-lg bg-[#070C14] border border-slate-800/80 py-2">
+                    <div className="text-slate-200 font-semibold">{deviceInfo.cores}</div>
+                    <div>CPU</div>
+                  </div>
+                  <div className="rounded-lg bg-[#070C14] border border-slate-800/80 py-2">
+                    <div className="text-slate-200 font-semibold">{deviceInfo.memory}</div>
+                    <div>RAM</div>
+                  </div>
                 </div>
               </div>
             </section>

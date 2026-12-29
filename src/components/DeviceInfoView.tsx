@@ -16,6 +16,7 @@ import {
 } from '../utils/deepDeviceInfo';
 import {
   NativeHardwareSnapshot,
+  nativeSaveJson,
   readNativeHardwareSnapshot,
 } from '../utils/nativeBridge';
 
@@ -87,11 +88,16 @@ export function DeviceInfoView() {
   const exportJson = () => {
     if (!report) return;
     const payload = { ...report, measuredRefreshHz: refreshHz, nativeAndroid: nativeInfo };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const jsonText = JSON.stringify(payload, null, 2);
+    const fileName = `PhoneKhati-Specs-${Date.now()}.json`;
+    if (nativeSaveJson(jsonText, fileName)) {
+      return;
+    }
+    const blob = new Blob([jsonText], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `PhoneKhati-Specs-${Date.now()}.json`;
+    a.download = fileName;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -114,16 +120,11 @@ export function DeviceInfoView() {
 
   return (
     <div className="space-y-8">
-      {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-        <div className="space-y-1.5">
-          <h2 className="text-2xl sm:text-3xl font-bold text-slate-50">
-            সম্পূর্ণ ডিভাইস ইনফো ও স্পেকস
-          </h2>
-          <p className="text-sm text-slate-400 max-w-2xl leading-relaxed">
-            আপনার ফোনের যেসব তথ্য, সফটওয়্যার ভার্সন, GPU চিপ, ডিসপ্লে Hz, সেন্সর API ও ভিডিও কোডেক ব্রাউজার দিয়ে সরাসরি পড়া যায় তার সবকিছু এখানে আসল রিডিংসহ দেখানো হচ্ছে।
-          </p>
-        </div>
+      {/* Compact Native App Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-xl sm:text-2xl font-bold text-slate-50">
+          ডিভাইস ইনফো
+        </h2>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
