@@ -41,15 +41,15 @@ jobs:
 
       - name: 6. Inject PhoneKhati native bridge, launcher icon & permissions
         run: |
+          set -e
           TARGET_DIR="android/app/src/main/java/com/phonekhati/app"
           mkdir -p "$TARGET_DIR"
           cp android-native-bridge/PhoneKhatiNativeBridge.java "$TARGET_DIR/"
           cp android-native-bridge/MainActivity.java "$TARGET_DIR/"
           if [ -d "android-native-bridge/res" ]; then
-            rm -f android/app/src/main/res/drawable/ic_launcher_background.xml
-            rm -f android/app/src/main/res/drawable-v24/ic_launcher_foreground.xml
-            rm -f android/app/src/main/res/drawable/ic_launcher_foreground.xml
             cp -rf android-native-bridge/res/* android/app/src/main/res/
+            test -f android/app/src/main/res/values/pk_launcher_colors.xml
+            test -f android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.png
             echo "Custom PhoneKhati launcher icons injected cleanly."
           fi
           node -e '
@@ -79,7 +79,8 @@ jobs:
               xml = xml.replace("</manifest>", add + "</manifest>");
               fs.writeFileSync(p, xml, "utf8");
             }
-            console.log("Permissions and TTS query injected cleanly.");
+            console.log("=== Final AndroidManifest.xml ===");
+            console.log(xml);
           '
 
       - name: 7. Accept Android SDK licenses & build APK
@@ -109,7 +110,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="v1.0.${{ github.run_number }}"
-          gh release create "$TAG" PhoneKhati.apk \
-            --title "PhoneKhati Android APK ($TAG)" \
-            --notes "সরাসরি PhoneKhati.apk ডাউনলোড করে ফোনে ইনস্টল করুন।" \
-            --latest
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" PhoneKhati.apk --clobber
+          else
+            gh release create "$TAG" PhoneKhati.apk \
+              --title "PhoneKhati Android APK ($TAG)" \
+              --notes "সরাসরি PhoneKhati.apk ডাউনলোড করে ফোনে ইনস্টল করুন।" \
+              --latest
+          fi
