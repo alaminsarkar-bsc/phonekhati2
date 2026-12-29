@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -60,9 +63,23 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
+      - name: Copy APK with clean name
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk PhoneKhati.apk
+
       - name: Upload downloadable APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: PhoneKhati-Android-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: PhoneKhati.apk
           retention-days: 30
+
+      - name: Publish direct GitHub Release APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-apk
+          name: PhoneKhati Latest Android APK
+          body: সরাসরি PhoneKhati.apk ডাউনলোড করে আপনার Android ফোনে ইনস্টল করুন।
+          files: PhoneKhati.apk
+          make_latest: "true"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
