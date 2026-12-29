@@ -1,0 +1,6 @@
+{
+  "name": "ফোন খাঁটি",
+  "description": "স্মার্টফোনের অটো হার্ডওয়্যার ও অডিও লুপব্যাক ডায়াগনস্টিক, ভেরিফাইযোগ্য QR রিপোর্ট কার্ড, ফ্রি ও প্রো প্যাকেজ এবং হালকা অ্যাড-ম্যানেজমেন্ট ওয়েব অ্যাপ।",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
