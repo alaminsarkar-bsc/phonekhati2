@@ -56,6 +56,7 @@ import { AdSlot } from './components/AdSlot';
 import { MemoryStorageTest } from './components/tests/MemoryStorageTest';
 import { AutoPilotRunner } from './components/AutoPilotRunner';
 import { DeviceInfoView } from './components/DeviceInfoView';
+import roboticScannerImg from './assets/images/robotic_phone_scanner_1798570362600.jpg';
 
 const STORAGE_KEY_RESULTS = 'pk_results_v1';
 const STORAGE_KEY_HISTORY = 'pk_history_v1';
@@ -345,7 +346,7 @@ export default function App() {
               {/* Right visual stage: Studio scanner hardware photo with active laser sweep */}
               <div className="lg:col-span-6 reticle-frame rounded-2xl border border-slate-800 bg-[#0C121B] overflow-hidden relative min-h-[260px] flex">
                 <img
-                  src="/src/assets/images/robotic_phone_scanner_1798570362600.jpg"
+                  src={roboticScannerImg}
                   alt="ফোন খাঁটি রোবটিক ডায়াগনস্টিক স্ক্যানার"
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"

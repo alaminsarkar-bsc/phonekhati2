@@ -2,11 +2,12 @@
   "appId": "com.phonekhati.app",
   "appName": "ফোন খাঁটি",
   "webDir": "dist",
-  "bundledWebRuntime": false,
+  "backgroundColor": "#060A10",
   "server": {
     "androidScheme": "https"
   },
   "android": {
+    "backgroundColor": "#060A10",
     "allowMixedContent": false,
     "captureInput": true,
     "webContentsDebuggingEnabled": false

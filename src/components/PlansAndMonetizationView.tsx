@@ -1,5 +1,6 @@
 import { Check, Shield, Store, Sparkles, SlidersHorizontal, TrendingUp } from 'lucide-react';
 import { AdConfig, PlanTier } from '../types';
+import repairBenchImg from '../assets/images/tech_repair_bench_1798570363690.jpg';
 
 interface PlansViewProps {
   plan: PlanTier;
@@ -135,7 +136,7 @@ export function PlansView({ plan, shopName, onPlanChange, onShopNameChange }: Pl
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch rounded-2xl border border-slate-800 bg-[#0C121B] overflow-hidden">
         <div className="lg:col-span-5 relative min-h-[220px] bg-slate-900">
           <img
-            src="/src/assets/images/tech_repair_bench_1798570363690.jpg"
+            src={repairBenchImg}
             alt="স্মার্টফোন সার্ভিসিং ডেস্ক"
             referrerPolicy="no-referrer"
             className="w-full h-full object-cover"
