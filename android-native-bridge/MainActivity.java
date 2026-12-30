@@ -1,6 +1,9 @@
 package com.phonekhati.app;
 
+import android.content.ClipData;
+import android.content.Intent;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
@@ -11,7 +14,9 @@ import android.webkit.WebView;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
+    public static final int REQ_PICK_SHARE_FILES = 4099;
     private PhoneKhatiNativeBridge nativeBridge;
+    private PhoneKhatiShareServer shareServer;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -30,6 +35,8 @@ public class MainActivity extends BridgeActivity {
             }
         }
 
+        shareServer = new PhoneKhatiShareServer(this);
+
         // Tune embedded WebView for true native feel & offline audio/voice playback
         if (this.bridge != null && this.bridge.getWebView() != null) {
             WebView webView = this.bridge.getWebView();
@@ -43,13 +50,48 @@ public class MainActivity extends BridgeActivity {
             settings.setDatabaseEnabled(true);
             settings.setMediaPlaybackRequiresUserGesture(false);
 
-            nativeBridge = new PhoneKhatiNativeBridge(this);
+            nativeBridge = new PhoneKhatiNativeBridge(this, shareServer);
             webView.addJavascriptInterface(nativeBridge, "PhoneKhatiNative");
+        }
+    }
+
+    public void launchShareFilePicker() {
+        runOnUiThread(() -> {
+            try {
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
+                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivityForResult(intent, REQ_PICK_SHARE_FILES);
+            } catch (Exception ignored) {}
+        });
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_PICK_SHARE_FILES && resultCode == RESULT_OK && data != null && shareServer != null) {
+            try {
+                ClipData clip = data.getClipData();
+                if (clip != null && clip.getItemCount() > 0) {
+                    for (int i = 0; i < clip.getItemCount(); i++) {
+                        Uri uri = clip.getItemAt(i).getUri();
+                        if (uri != null) shareServer.addSharedUri(uri);
+                    }
+                } else if (data.getData() != null) {
+                    shareServer.addSharedUri(data.getData());
+                }
+                shareServer.start();
+            } catch (Exception ignored) {}
         }
     }
 
     @Override
     public void onDestroy() {
+        if (shareServer != null) {
+            shareServer.stop();
+        }
         if (nativeBridge != null) {
             nativeBridge.shutdown();
         }

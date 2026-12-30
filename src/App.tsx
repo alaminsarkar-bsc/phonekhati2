@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   FileBadge2,
@@ -20,6 +20,8 @@ import {
   HardDrive,
   Cpu,
   Wrench,
+  Share2,
+  Lock,
 } from 'lucide-react';
 import {
   AdConfig,
@@ -58,6 +60,7 @@ import { MemoryStorageTest } from './components/tests/MemoryStorageTest';
 import { AutoPilotRunner } from './components/AutoPilotRunner';
 import { DeviceInfoView } from './components/DeviceInfoView';
 import { HardwareLabView } from './components/HardwareLabView';
+import { QuickShareView } from './components/QuickShareView';
 import roboticScannerImg from './assets/images/robotic_phone_scanner_1798570362600.jpg';
 import appIconMark from './assets/images/phonekhati_icon_mark.png';
 
@@ -66,6 +69,32 @@ const STORAGE_KEY_HISTORY = 'pk_history_v1';
 const STORAGE_KEY_PLAN = 'pk_plan_v1';
 const STORAGE_KEY_SHOP = 'pk_shop_v1';
 const STORAGE_KEY_AD = 'pk_ad_config_v1';
+const STORAGE_KEY_ADMIN_PIN_HASH = 'pk_admin_pin_hash_v1';
+const SESSION_KEY_ADMIN_UNLOCKED = 'pk_admin_unlocked_v1';
+const DEFAULT_ADMIN_PIN_SEED = ['2', '0', '2', '6'].join('');
+
+async function hashAdminPin(pin: string): Promise<string> {
+  const salted = `pk_salt_v1:${pin.trim()}`;
+  if (typeof window !== 'undefined' && window.crypto?.subtle) {
+    try {
+      const data = new TextEncoder().encode(salted);
+      const digest = await window.crypto.subtle.digest('SHA-256', data);
+      return Array.from(new Uint8Array(digest))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    } catch {
+      // Fallback below
+    }
+  }
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+  for (let i = 0; i < salted.length; i += 1) {
+    const c = salted.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
+  }
+  return `fb-${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}
 
 const DEFAULT_AD_CONFIG: AdConfig = {
   enabled: true,
@@ -93,6 +122,18 @@ export default function App() {
   const [autoPilotOpen, setAutoPilotOpen] = useState(false);
   const [imei, setImei] = useState('');
   const [verifiedIncoming, setVerifiedIncoming] = useState<SavedReport | null>(null);
+  const [isAdmin, setIsAdmin] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem(SESSION_KEY_ADMIN_UNLOCKED) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [adminModalOpen, setAdminModalOpen] = useState(false);
+  const [adminPinInput, setAdminPinInput] = useState('');
+  const [adminError, setAdminError] = useState('');
+  const logoTapCountRef = useRef(0);
+  const logoTapTimerRef = useRef<number | null>(null);
 
   const deviceInfo = useMemo(() => detectDeviceInfo(), []);
 
@@ -229,18 +270,117 @@ export default function App() {
 
   const activeMeta = activeTestId ? TEST_META.find((t) => t.id === activeTestId) : null;
 
-  const navItems: Array<{ id: AppTab; label: string; mobileLabel: string; icon: typeof Activity }> = [
-    { id: 'scan', label: 'স্ক্যান', mobileLabel: 'স্ক্যান', icon: Activity },
-    { id: 'lab', label: 'ল্যাব', mobileLabel: 'ল্যাব', icon: Wrench },
-    { id: 'info', label: 'ডিভাইস ইনফো', mobileLabel: 'ইনফো', icon: Cpu },
-    { id: 'report', label: 'রিপোর্ট', mobileLabel: 'রিপোর্ট', icon: FileBadge2 },
-    { id: 'plans', label: 'প্যাকেজ', mobileLabel: 'প্যাকেজ', icon: Crown },
-    { id: 'monetize', label: 'আয় ও অ্যাড', mobileLabel: 'অ্যাড', icon: SlidersHorizontal },
+  const desktopNavItems: Array<{ id: AppTab; label: string; icon: typeof Activity }> = [
+    { id: 'scan', label: 'স্ক্যান', icon: Activity },
+    { id: 'lab', label: 'ল্যাব', icon: Wrench },
+    { id: 'share', label: 'শেয়ার', icon: Share2 },
+    { id: 'info', label: 'ডিভাইস ইনফো', icon: Cpu },
+    { id: 'report', label: 'রিপোর্ট', icon: FileBadge2 },
+    { id: 'plans', label: 'প্যাকেজ', icon: Crown },
+    ...(isAdmin ? [{ id: 'monetize' as AppTab, label: 'আয় ও অ্যাড', icon: SlidersHorizontal }] : []),
+  ];
+
+  const mobileNavItems: Array<{ id: AppTab; mobileLabel: string; icon: typeof Activity }> = [
+    { id: 'scan', mobileLabel: 'স্ক্যান', icon: Activity },
+    { id: 'lab', mobileLabel: 'ল্যাব', icon: Wrench },
+    { id: 'share', mobileLabel: 'শেয়ার', icon: Share2 },
+    { id: 'info', mobileLabel: 'ইনফো', icon: Cpu },
+    { id: 'report', mobileLabel: 'রিপোর্ট', icon: FileBadge2 },
+    ...(isAdmin ? [{ id: 'monetize' as AppTab, mobileLabel: 'অ্যাড', icon: SlidersHorizontal }] : []),
   ];
 
   const switchTab = (next: AppTab) => {
+    if (next === 'monetize' && !isAdmin) return;
     playRoboticCue('tap', soundEnabled);
     setTab(next);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  useEffect(() => {
+    if (tab === 'monetize' && !isAdmin) {
+      setTab('scan');
+    }
+  }, [tab, isAdmin]);
+
+  const handleLogoTap = () => {
+    logoTapCountRef.current += 1;
+    if (logoTapTimerRef.current) {
+      window.clearTimeout(logoTapTimerRef.current);
+    }
+    if (logoTapCountRef.current >= 5) {
+      logoTapCountRef.current = 0;
+      logoTapTimerRef.current = null;
+      playRoboticCue('scan', soundEnabled);
+      if (isAdmin) {
+        switchTab('monetize');
+      } else {
+        setAdminPinInput('');
+        setAdminError('');
+        setAdminModalOpen(true);
+      }
+      return;
+    }
+    logoTapTimerRef.current = window.setTimeout(() => {
+      logoTapCountRef.current = 0;
+      logoTapTimerRef.current = null;
+    }, 2200);
+    switchTab('scan');
+  };
+
+  const handleAdminUnlock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = adminPinInput.trim();
+    if (!cleaned) {
+      setAdminError('অ্যাডমিন পিন লিখুন।');
+      return;
+    }
+    const inputHash = await hashAdminPin(cleaned);
+    let storedHash: string | null = null;
+    try {
+      storedHash = localStorage.getItem(STORAGE_KEY_ADMIN_PIN_HASH);
+    } catch {
+      storedHash = null;
+    }
+    const expectedHash = storedHash || (await hashAdminPin(DEFAULT_ADMIN_PIN_SEED));
+    if (inputHash === expectedHash) {
+      setIsAdmin(true);
+      try {
+        sessionStorage.setItem(SESSION_KEY_ADMIN_UNLOCKED, '1');
+      } catch {
+        // ignore
+      }
+      setAdminModalOpen(false);
+      setAdminPinInput('');
+      setAdminError('');
+      playRoboticCue('pass', soundEnabled);
+      setTab('monetize');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      setAdminError('পিন সঠিক নয়। আবার চেষ্টা করুন।');
+      playRoboticCue('warn', soundEnabled);
+    }
+  };
+
+  const handleChangeAdminPin = async (newPin: string): Promise<boolean> => {
+    try {
+      const nextHash = await hashAdminPin(newPin);
+      localStorage.setItem(STORAGE_KEY_ADMIN_PIN_HASH, nextHash);
+      playRoboticCue('pass', soundEnabled);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleAdminLogout = () => {
+    setIsAdmin(false);
+    try {
+      sessionStorage.removeItem(SESSION_KEY_ADMIN_UNLOCKED);
+    } catch {
+      // ignore
+    }
+    playRoboticCue('tap', soundEnabled);
+    setTab('scan');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -249,11 +389,11 @@ export default function App() {
       {/* Zone-contracted 3-zone Top Navigation Bar */}
       <header className="sticky top-0 z-40 h-14 bg-[#060A10]/90 backdrop-blur-md border-b border-slate-800/80">
         <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-8">
-          {/* Zone 1: Compact app icon + wordmark */}
+          {/* Zone 1: Compact app icon + wordmark (5 rapid taps unlock Admin sign-in) */}
           <button
             type="button"
-            onClick={() => switchTab('scan')}
-            className="flex items-center gap-2.5 text-lg font-bold tracking-tight text-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={handleLogoTap}
+            className="flex items-center gap-2.5 text-lg font-bold tracking-tight text-slate-50 whitespace-nowrap shrink-0 cursor-pointer select-none"
           >
             <img
               src={appIconMark}
@@ -263,9 +403,9 @@ export default function App() {
             <span>ফোন খাঁটি</span>
           </button>
 
-          {/* Zone 2: 4 concise single-line nav links (desktop) */}
-          <nav className="hidden md:flex items-center gap-7 text-sm font-medium">
-            {navItems.map((item) => (
+          {/* Zone 2: Single-line nav links (desktop) */}
+          <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
+            {desktopNavItems.map((item) => (
               <button
                 key={item.id}
                 type="button"
@@ -518,6 +658,8 @@ export default function App() {
           />
         )}
 
+        {tab === 'share' && <QuickShareView />}
+
         {tab === 'info' && <DeviceInfoView />}
 
         {tab === 'report' && (
@@ -557,11 +699,13 @@ export default function App() {
           />
         )}
 
-        {tab === 'monetize' && (
+        {tab === 'monetize' && isAdmin && (
           <MonetizationView
             plan={plan}
             adConfig={adConfig}
             onAdConfigChange={setAdConfig}
+            onChangeAdminPin={handleChangeAdminPin}
+            onAdminLogout={handleAdminLogout}
           />
         )}
       </main>
@@ -584,8 +728,8 @@ export default function App() {
         aria-label="মোবাইল নেভিগেশন"
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#060A10]/95 backdrop-blur-md border-t border-slate-800/90 pb-safe"
       >
-        <div className="grid grid-cols-6 h-14">
-          {navItems.map((item) => {
+        <div className={`grid ${isAdmin ? 'grid-cols-6' : 'grid-cols-5'} h-14`}>
+          {mobileNavItems.map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
             return (
@@ -726,6 +870,79 @@ export default function App() {
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
       />
+      {/* Admin Sign-In Modal (hidden behind 5-tap logo gesture) */}
+      {adminModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-[#060A10]/85 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setAdminModalOpen(false)}
+        >
+          <form
+            onSubmit={handleAdminUnlock}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl border border-slate-700/80 bg-[#0C121B] p-6 space-y-5 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-xl border border-cyan-500/35 bg-cyan-500/10 flex items-center justify-center shrink-0">
+                  <Lock className="w-5 h-5 text-cyan-400" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-50">অ্যাডমিন সাইন-ইন</h3>
+                  <p className="text-xs text-slate-400">বিজ্ঞাপন কন্ট্রোল খুলতে পিন দিন</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAdminModalOpen(false)}
+                aria-label="বন্ধ করুন"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="admin-pin-field" className="text-xs font-medium text-slate-300">
+                অ্যাডমিন পিন
+              </label>
+              <input
+                id="admin-pin-field"
+                type="password"
+                inputMode="numeric"
+                autoFocus
+                value={adminPinInput}
+                onChange={(e) => {
+                  setAdminPinInput(e.target.value);
+                  if (adminError) setAdminError('');
+                }}
+                placeholder="••••"
+                className="w-full rounded-xl border border-slate-700 bg-[#070C14] px-4 py-3 text-center font-mono text-lg tracking-[0.35em] text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-cyan-400"
+              />
+              {adminError && (
+                <p className="text-xs font-medium text-rose-400 pt-1">{adminError}</p>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setAdminModalOpen(false)}
+                className="flex-1 min-h-[42px] rounded-xl border border-slate-700 bg-slate-900 hover:bg-slate-800 text-xs font-medium text-slate-200 cursor-pointer"
+              >
+                বাতিল
+              </button>
+              <button
+                type="submit"
+                className="flex-1 min-h-[42px] rounded-xl bg-cyan-500 hover:bg-cyan-400 text-xs font-bold text-slate-950 cursor-pointer"
+              >
+                আনলক করুন
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

@@ -45,6 +45,7 @@ jobs:
           TARGET_DIR="android/app/src/main/java/com/phonekhati/app"
           mkdir -p "$TARGET_DIR"
           cp android-native-bridge/PhoneKhatiNativeBridge.java "$TARGET_DIR/"
+          cp android-native-bridge/PhoneKhatiShareServer.java "$TARGET_DIR/"
           cp android-native-bridge/MainActivity.java "$TARGET_DIR/"
           if [ -d "android-native-bridge/res" ]; then
             cp -rf android-native-bridge/res/* android/app/src/main/res/

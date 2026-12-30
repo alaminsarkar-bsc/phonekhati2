@@ -1,4 +1,15 @@
-import { Check, Shield, Store, Sparkles, SlidersHorizontal, TrendingUp } from 'lucide-react';
+import { useState } from 'react';
+import {
+  Check,
+  Shield,
+  Store,
+  Sparkles,
+  SlidersHorizontal,
+  TrendingUp,
+  Lock,
+  LogOut,
+  KeyRound,
+} from 'lucide-react';
 import { AdConfig, PlanTier } from '../types';
 import repairBenchImg from '../assets/images/tech_repair_bench_1798570363690.jpg';
 
@@ -183,6 +194,8 @@ interface MonetizationViewProps {
   plan: PlanTier;
   adConfig: AdConfig;
   onAdConfigChange: (next: AdConfig) => void;
+  onChangeAdminPin?: (newPin: string) => Promise<boolean> | boolean;
+  onAdminLogout?: () => void;
 }
 
 const OTHER_REVENUE = [
@@ -208,7 +221,39 @@ const OTHER_REVENUE = [
   },
 ];
 
-export function MonetizationView({ plan, adConfig, onAdConfigChange }: MonetizationViewProps) {
+export function MonetizationView({
+  plan,
+  adConfig,
+  onAdConfigChange,
+  onChangeAdminPin,
+  onAdminLogout,
+}: MonetizationViewProps) {
+  const [newPin, setNewPin] = useState('');
+  const [confirmPin, setConfirmPin] = useState('');
+  const [pinMsg, setPinMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const handlePinSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = newPin.trim();
+    if (cleaned.length < 4 || cleaned.length > 12) {
+      setPinMsg({ type: 'err', text: 'নতুন পিন ৪ থেকে ১২ অক্ষরের মধ্যে হতে হবে।' });
+      return;
+    }
+    if (cleaned !== confirmPin.trim()) {
+      setPinMsg({ type: 'err', text: 'দুটি পিন একরকম নয়।' });
+      return;
+    }
+    if (!onChangeAdminPin) return;
+    const ok = await onChangeAdminPin(cleaned);
+    if (ok) {
+      setNewPin('');
+      setConfirmPin('');
+      setPinMsg({ type: 'ok', text: 'অ্যাডমিন পিন সফলভাবে পরিবর্তন হয়েছে।' });
+    } else {
+      setPinMsg({ type: 'err', text: 'পিন সংরক্ষণ করা যায়নি।' });
+    }
+  };
+
   return (
     <div className="space-y-8">
       <div className="max-w-2xl space-y-2">
@@ -219,6 +264,87 @@ export function MonetizationView({ plan, adConfig, onAdConfigChange }: Monetizat
           ব্যবহারকারীকে বিরক্ত না করে অ্যাপ জনপ্রিয় রাখার সেরা নিয়ম: <strong className="text-slate-100">টেস্ট চলার সময় কোনো পপ-আপ অ্যাড দেবেন না।</strong> শুধু রিপোর্ট বা নিচের অংশে সর্বোচ্চ ১টি ছোট ব্যানার রাখুন।
         </p>
       </div>
+
+      {/* Admin Security & Session Card */}
+      {(onChangeAdminPin || onAdminLogout) && (
+        <section className="rounded-2xl border border-emerald-500/30 bg-[#0A131A] p-5 sm:p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 pb-4">
+            <div className="flex items-center gap-2.5">
+              <Lock className="w-5 h-5 text-emerald-400 shrink-0" />
+              <div>
+                <h3 className="text-sm sm:text-base font-semibold text-slate-100">
+                  অ্যাডমিন নিরাপত্তা ও সেশন
+                </h3>
+                <p className="text-xs text-slate-400">
+                  সাধারণ ব্যবহারকারীরা এই ট্যাব দেখতে পান না — শুধু আপনার পিনে আনলক হয়।
+                </p>
+              </div>
+            </div>
+            {onAdminLogout && (
+              <button
+                type="button"
+                onClick={onAdminLogout}
+                className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 px-3.5 py-1.5 text-xs font-semibold text-rose-300 cursor-pointer whitespace-nowrap"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                সাইন আউট ও লুকান
+              </button>
+            )}
+          </div>
+
+          {onChangeAdminPin && (
+            <form onSubmit={handlePinSave} className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
+                  <KeyRound className="w-3.5 h-3.5 text-cyan-400" />
+                  নতুন অ্যাডমিন পিন
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  value={newPin}
+                  onChange={(e) => setNewPin(e.target.value)}
+                  placeholder="নতুন পিন লিখুন"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-cyan-400"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-slate-300">
+                  পিন পুনরায় লিখুন
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  value={confirmPin}
+                  onChange={(e) => setConfirmPin(e.target.value)}
+                  placeholder="নিশ্চিত করুন"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-cyan-400"
+                />
+              </div>
+              <button
+                type="submit"
+                className="min-h-[38px] rounded-lg bg-cyan-500 hover:bg-cyan-400 px-4 py-2 text-xs font-semibold text-slate-950 cursor-pointer whitespace-nowrap"
+              >
+                পিন পরিবর্তন করুন
+              </button>
+            </form>
+          )}
+
+          {pinMsg && (
+            <p
+              className={`text-xs font-medium ${
+                pinMsg.type === 'ok' ? 'text-emerald-400' : 'text-rose-400'
+              }`}
+            >
+              {pinMsg.text}
+            </p>
+          )}
+
+          <p className="text-[11px] text-slate-400 leading-relaxed border-t border-slate-800/80 pt-3">
+            সততা নোট: এই অফলাইন APK-তে পিন লক ও অ্যাড সেটিংস শুধু এই ডিভাইসে সংরক্ষিত থাকে। APK রিবিল্ড ছাড়াই সবার ফোনে দূর থেকে অ্যাড কোড পরিবর্তন করতে চাইলে ভবিষ্যতে ঐচ্ছিক Firebase ক্লাউড সিঙ্ক যুক্ত করা যাবে।
+          </p>
+        </section>
+      )}
 
       {/* Ad Config Console */}
       <section className="rounded-2xl border border-slate-800 bg-[#0C121B] p-6 space-y-5">

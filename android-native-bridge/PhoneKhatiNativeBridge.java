@@ -67,6 +67,7 @@ import java.util.Locale;
  */
 public class PhoneKhatiNativeBridge implements TextToSpeech.OnInitListener {
     private final Context context;
+    private final PhoneKhatiShareServer shareServer;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private TextToSpeech tts;
     private boolean ttsReady = false;
@@ -75,8 +76,9 @@ public class PhoneKhatiNativeBridge implements TextToSpeech.OnInitListener {
     private long bioStartMs = 0L;
     private CancellationSignal bioCancel = null;
 
-    public PhoneKhatiNativeBridge(Context context) {
+    public PhoneKhatiNativeBridge(Context context, PhoneKhatiShareServer shareServer) {
         this.context = context;
+        this.shareServer = shareServer;
         mainHandler.post(() -> {
             try {
                 tts = new TextToSpeech(context.getApplicationContext(), this);
@@ -1256,5 +1258,39 @@ public class PhoneKhatiNativeBridge implements TextToSpeech.OnInitListener {
                 setBiometricEvent("cancelled", "টেস্ট বাতিল করা হয়েছে");
             } catch (Exception ignored) {}
         });
+    }
+
+    @JavascriptInterface
+    public boolean startShareServer() {
+        return shareServer != null && shareServer.start();
+    }
+
+    @JavascriptInterface
+    public void stopShareServer() {
+        if (shareServer != null) shareServer.stop();
+    }
+
+    @JavascriptInterface
+    public String getShareServerStatus() {
+        return shareServer != null ? shareServer.getStatusJson() : "{\"running\":false}";
+    }
+
+    @JavascriptInterface
+    public boolean openShareFilePicker() {
+        if (context instanceof MainActivity) {
+            ((MainActivity) context).launchShareFilePicker();
+            return true;
+        }
+        return false;
+    }
+
+    @JavascriptInterface
+    public void removeSharedFile(int id) {
+        if (shareServer != null) shareServer.removeSharedFile(id);
+    }
+
+    @JavascriptInterface
+    public void clearSharedFiles() {
+        if (shareServer != null) shareServer.clearSharedFiles();
     }
 }

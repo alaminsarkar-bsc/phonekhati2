@@ -126,6 +126,31 @@ export interface BiometricEvent {
   timestamp: number;
 }
 
+export interface ShareSharedFile {
+  id: number;
+  name: string;
+  sizeBytes: number;
+  mime: string;
+}
+
+export interface ShareReceivedFile {
+  name: string;
+  sizeBytes: number;
+  savedAt: string;
+}
+
+export interface ShareServerStatus {
+  running: boolean;
+  port: number;
+  primaryUrl: string;
+  urls: string[];
+  sharedFiles: ShareSharedFile[];
+  receivedFiles: ShareReceivedFile[];
+  bytesSent: number;
+  bytesReceived: number;
+  activeTransfers: number;
+}
+
 interface PhoneKhatiNativeGlobal {
   getHardwareSnapshot?: () => string;
   runNativeStorageBench?: (sizeMb: number) => string;
@@ -138,6 +163,12 @@ interface PhoneKhatiNativeGlobal {
   triggerFingerprintTest?: () => void;
   getBiometricLastResult?: () => string;
   cancelFingerprintTest?: () => void;
+  startShareServer?: () => boolean;
+  stopShareServer?: () => void;
+  getShareServerStatus?: () => string;
+  openShareFilePicker?: () => boolean;
+  removeSharedFile?: (id: number) => void;
+  clearSharedFiles?: () => void;
   speak?: (text: string) => void;
   stopSpeak?: () => void;
   savePngReport?: (dataUrl: string, fileName: string) => boolean;
@@ -358,6 +389,72 @@ export function cancelFingerprintTest(): void {
       window.PhoneKhatiNative.cancelFingerprintTest();
     } catch {
       // Safe ignore
+    }
+  }
+}
+
+export function startNativeShareServer(): boolean {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.startShareServer === 'function') {
+    try {
+      return Boolean(window.PhoneKhatiNative.startShareServer());
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function stopNativeShareServer(): void {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.stopShareServer === 'function') {
+    try {
+      window.PhoneKhatiNative.stopShareServer();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function readShareServerStatus(): ShareServerStatus | null {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.getShareServerStatus === 'function') {
+    try {
+      const raw = window.PhoneKhatiNative.getShareServerStatus();
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as ShareServerStatus;
+      return typeof parsed?.running === 'boolean' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function openNativeShareFilePicker(): boolean {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.openShareFilePicker === 'function') {
+    try {
+      return Boolean(window.PhoneKhatiNative.openShareFilePicker());
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function removeNativeSharedFile(id: number): void {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.removeSharedFile === 'function') {
+    try {
+      window.PhoneKhatiNative.removeSharedFile(id);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function clearNativeSharedFiles(): void {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.clearSharedFiles === 'function') {
+    try {
+      window.PhoneKhatiNative.clearSharedFiles();
+    } catch {
+      // ignore
     }
   }
 }
