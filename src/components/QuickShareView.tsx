@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import {
   InstalledAppInfo,
+  ShareCompletedBatch,
   SharePeer,
   ShareServerStatus,
   ShareSharedFile,
@@ -163,6 +164,16 @@ export function QuickShareView() {
   const previewInputRef = useRef<HTMLInputElement | null>(null);
   const lastSeenConnectAtRef = useRef<number>(0);
 
+  // One-time send/receive review popup (dismissed key persisted per session/batch timestamp)
+  const [dismissedReviewKey, setDismissedReviewKey] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem('pk_share_last_review_key') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [activeReview, setActiveReview] = useState<ShareCompletedBatch | null>(null);
+
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     window.setTimeout(() => {
@@ -212,6 +223,28 @@ export function QuickShareView() {
     });
     showToast(`${lp.deviceName} যুক্ত হয়েছে`);
   }, [status.lastConnectedPeer, showToast]);
+
+  // Show one-time review summary whenever a new send or receive batch completes
+  useEffect(() => {
+    const batch = status.lastCompleted;
+    if (!batch || !batch.id || !Array.isArray(batch.files) || batch.files.length === 0) return;
+    const key = `${batch.id}:${batch.atMs}`;
+    if (key === dismissedReviewKey) return;
+    setActiveReview(batch);
+  }, [status.lastCompleted, dismissedReviewKey]);
+
+  const handleDismissReview = useCallback(() => {
+    if (activeReview) {
+      const key = `${activeReview.id}:${activeReview.atMs}`;
+      setDismissedReviewKey(key);
+      try {
+        window.localStorage.setItem('pk_share_last_review_key', key);
+      } catch {
+        // ignore storage errors
+      }
+    }
+    setActiveReview(null);
+  }, [activeReview]);
 
   // Receiver Hotspot QR
   useEffect(() => {
@@ -772,14 +805,9 @@ export function QuickShareView() {
           </div>
 
           {receivedList.length > 0 && (
-            <div className="rounded-2xl border border-slate-800 bg-[#0C121B] p-4 space-y-2">
-              <div className="text-xs font-semibold text-emerald-400">সর্বশেষ প্রাপ্ত ফাইল (Downloads/PhoneKhati)</div>
-              {receivedList.slice(0, 5).map((rf, i) => (
-                <div key={`${rf.name}-${i}`} className="flex items-center justify-between gap-2 text-xs py-1 border-t border-slate-800/60 first:border-0">
-                  <span className="text-slate-200 truncate">{rf.name}</span>
-                  <span className="font-mono text-[10px] text-slate-500 shrink-0">{formatBytes(rf.sizeBytes)}</span>
-                </div>
-              ))}
+            <div className="rounded-xl border border-slate-800/80 bg-[#0C121B] px-4 py-2.5 flex items-center gap-2 text-[11px] text-slate-400">
+              <FolderOpen className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span>প্রাপ্ত ফাইল দেখতে ফোনের <strong className="text-slate-200">Files → Downloads/PhoneKhati</strong> ফোল্ডার খুলুন।</span>
             </div>
           )}
         </div>
@@ -930,14 +958,9 @@ export function QuickShareView() {
           </section>
 
           {receivedList.length > 0 && (
-            <div className="rounded-2xl border border-emerald-500/35 bg-[#0C121B] p-4 space-y-2">
-              <div className="text-xs font-bold text-emerald-400">প্রাপ্ত ফাইল ({receivedList.length})</div>
-              {receivedList.map((rf, i) => (
-                <div key={`${rf.name}-${i}`} className="flex items-center justify-between gap-2 text-xs py-1.5 border-t border-slate-800/60 first:border-0">
-                  <span className="text-slate-100 truncate">{rf.name}</span>
-                  <span className="font-mono text-[10px] text-slate-400 shrink-0">{formatBytes(rf.sizeBytes)}</span>
-                </div>
-              ))}
+            <div className="rounded-xl border border-slate-800/80 bg-[#0C121B] px-4 py-2.5 flex items-center gap-2 text-[11px] text-slate-400">
+              <FolderOpen className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span>রিসিভ করা ফাইল একবার দেখার পর ফোনের <strong className="text-slate-200">Files → Downloads/PhoneKhati</strong> থেকে দেখতে পারবেন।</span>
             </div>
           )}
         </div>
@@ -1379,6 +1402,79 @@ export function QuickShareView() {
         onDetected={handleQrDetected}
         title="রিসিভারের QR কোড স্ক্যান করুন"
       />
+
+      {/* One-time Send / Receive Review Modal */}
+      {activeReview && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-sm rounded-3xl border border-slate-700 bg-[#0C121B] p-5 space-y-4 shadow-[0_20px_60px_rgba(0,0,0,0.85)]">
+            <div className="flex items-center gap-3">
+              <div
+                className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${
+                  activeReview.direction === 'send'
+                    ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/40'
+                    : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/40'
+                }`}
+              >
+                <CheckCircle2 className="w-6 h-6" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-slate-50 leading-tight">
+                  {activeReview.direction === 'send' ? 'পাঠানো সম্পন্ন হয়েছে' : 'রিসিভ সম্পন্ন হয়েছে'}
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5 font-mono">
+                  {activeReview.files.length}টি ফাইল ·{' '}
+                  {formatBytes(activeReview.files.reduce((sum, f) => sum + (f.sizeBytes || 0), 0))}
+                </p>
+              </div>
+            </div>
+
+            <div className="max-h-56 overflow-y-auto rounded-2xl border border-slate-800 bg-[#070C14] divide-y divide-slate-800/80">
+              {activeReview.files.map((rf, idx) => {
+                const Icon = fileIcon('', rf.name);
+                return (
+                  <div key={`${rf.name}-${idx}`} className="px-3.5 py-2.5 flex items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Icon
+                        className={`w-4 h-4 shrink-0 ${
+                          activeReview.direction === 'send' ? 'text-cyan-400' : 'text-emerald-400'
+                        }`}
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-slate-100 truncate">{rf.name}</div>
+                        <div className="font-mono text-[10px] text-slate-500">
+                          {formatBytes(rf.sizeBytes)}{rf.savedAt ? ` · ${rf.savedAt}` : ''}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="rounded-xl border border-slate-800 bg-[#070C14] px-3.5 py-2.5 text-[11px] leading-relaxed text-slate-300">
+              {activeReview.direction === 'receive'
+                ? 'এই রিভিউটি একবারই দেখানো হবে। পরে ফাইলগুলো দেখতে ফোনের Files → Downloads/PhoneKhati ফোল্ডারে যান।'
+                : 'পাঠানো ফাইলগুলো স্বয়ংক্রিয়ভাবে আন-সিলেক্ট করা হয়েছে। পরে নতুন ফাইল বাছাই করে পাঠাতে পারবেন।'}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleDismissReview}
+              className={`w-full min-h-[44px] rounded-xl font-bold text-sm text-slate-950 cursor-pointer transition-colors ${
+                activeReview.direction === 'send'
+                  ? 'bg-cyan-500 hover:bg-cyan-400'
+                  : 'bg-emerald-500 hover:bg-emerald-400'
+              }`}
+            >
+              দেখা হয়েছে
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

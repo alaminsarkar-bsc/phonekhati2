@@ -201,6 +201,13 @@ export interface ShareRadioStatus {
   locationEnabled: boolean;
 }
 
+export interface ShareCompletedBatch {
+  id: number;
+  direction: 'send' | 'receive';
+  atMs: number;
+  files: ShareReceivedFile[];
+}
+
 export interface ShareServerStatus {
   running: boolean;
   port: number;
@@ -216,6 +223,7 @@ export interface ShareServerStatus {
   hotspot?: ShareHotspotInfo;
   radio?: ShareRadioStatus;
   lastConnectedPeer?: ShareConnectedPeer;
+  lastCompleted?: ShareCompletedBatch;
   sharedFiles: ShareSharedFile[];
   receivedFiles: ShareReceivedFile[];
   bytesSent: number;

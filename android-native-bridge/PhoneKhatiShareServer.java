@@ -204,6 +204,13 @@ public class PhoneKhatiShareServer {
     private volatile int directProgressPct = 0;
     private volatile String directError = "";
 
+    // One-time review summary for the most recent completed send/receive batch
+    private final Object completedLock = new Object();
+    private volatile long lastCompletedBatchId = 0L;
+    private volatile String lastCompletedDirection = "";
+    private volatile long lastCompletedAtMs = 0L;
+    private final List<ReceivedEntry> lastCompletedFiles = new ArrayList<>();
+
     // Offline Local-Only Hotspot state (Android 8+)
     private volatile Object hotspotReservation = null;
     private volatile boolean hotspotActive = false;
@@ -899,6 +906,7 @@ public class PhoneKhatiShareServer {
 
         Thread t = new Thread(() -> {
             activeTransfers.incrementAndGet();
+            List<SharedEntry> sentEntries = new ArrayList<>();
             try {
                 notifyPeerHandshake(base);
                 for (int i = 0; i < queue.size(); i++) {
@@ -923,8 +931,18 @@ public class PhoneKhatiShareServer {
                     if (!sentOk) {
                         throw (lastErr != null ? lastErr : new Exception("ফাইল পাঠানো যায়নি"));
                     }
+                    sentEntries.add(entry);
+                    sharedFiles.remove(entry);
                     directDoneFiles = i + 1;
                     directProgressPct = 100;
+                }
+                if (!sentEntries.isEmpty()) {
+                    String sentStamp = new SimpleDateFormat("hh:mm a", Locale.US).format(new Date());
+                    List<ReceivedEntry> completed = new ArrayList<>();
+                    for (SharedEntry sent : sentEntries) {
+                        completed.add(new ReceivedEntry(sent.name, sent.sizeBytes, sentStamp));
+                    }
+                    recordCompletedSendBatch(completed);
                 }
                 toast("সফলভাবে " + queue.size() + "টি ফাইল পাঠানো হয়েছে!");
             } catch (Exception e) {
@@ -939,6 +957,35 @@ public class PhoneKhatiShareServer {
         t.setDaemon(true);
         t.start();
         return true;
+    }
+
+    private void recordCompletedSendBatch(List<ReceivedEntry> entries) {
+        synchronized (completedLock) {
+            lastCompletedFiles.clear();
+            int limit = Math.min(50, entries.size());
+            for (int i = 0; i < limit; i++) {
+                lastCompletedFiles.add(entries.get(i));
+            }
+            lastCompletedDirection = "send";
+            lastCompletedAtMs = System.currentTimeMillis();
+            lastCompletedBatchId++;
+        }
+    }
+
+    private void recordCompletedReceivedFile(ReceivedEntry entry) {
+        synchronized (completedLock) {
+            long now = System.currentTimeMillis();
+            boolean sameBatch = "receive".equals(lastCompletedDirection) && (now - lastCompletedAtMs) < 12000L;
+            if (!sameBatch) {
+                lastCompletedFiles.clear();
+            }
+            if (lastCompletedFiles.size() < 50) {
+                lastCompletedFiles.add(0, entry);
+            }
+            lastCompletedDirection = "receive";
+            lastCompletedAtMs = now;
+            lastCompletedBatchId++;
+        }
     }
 
     private InputStream openEntryInputStream(SharedEntry entry) throws Exception {
@@ -1087,7 +1134,9 @@ public class PhoneKhatiShareServer {
                     resolver.update(insertedUri, pendingValues, null, null);
                 }
                 String stamp = new SimpleDateFormat("hh:mm a", Locale.US).format(new Date());
-                receivedFiles.add(0, new ReceivedEntry(safeName, total, stamp));
+                ReceivedEntry rec = new ReceivedEntry(safeName, total, stamp);
+                receivedFiles.add(0, rec);
+                recordCompletedReceivedFile(rec);
                 directDoneFiles = 1;
                 directProgressPct = 100;
                 toast("ফাইল সেভ হয়েছে: Downloads/PhoneKhati/" + safeName);
@@ -1851,6 +1900,24 @@ public class PhoneKhatiShareServer {
             }
             out.put("sharedFiles", sArr);
             out.put("receivedFiles", rArr);
+            synchronized (completedLock) {
+                if (lastCompletedBatchId > 0L && !lastCompletedFiles.isEmpty()) {
+                    JSONObject lc = new JSONObject();
+                    lc.put("id", lastCompletedBatchId);
+                    lc.put("direction", lastCompletedDirection);
+                    lc.put("atMs", lastCompletedAtMs);
+                    JSONArray lcArr = new JSONArray();
+                    for (ReceivedEntry r : lastCompletedFiles) {
+                        JSONObject o = new JSONObject();
+                        o.put("name", r.name);
+                        o.put("sizeBytes", r.sizeBytes);
+                        o.put("savedAt", r.savedAt);
+                        lcArr.put(o);
+                    }
+                    lc.put("files", lcArr);
+                    out.put("lastCompleted", lc);
+                }
+            }
             out.put("bytesSent", bytesSent.get());
             out.put("bytesReceived", bytesReceived.get());
             out.put("activeTransfers", activeTransfers.get());
@@ -2169,7 +2236,9 @@ public class PhoneKhatiShareServer {
             }
 
             String stamp = new SimpleDateFormat("hh:mm a", Locale.US).format(new Date());
-            receivedFiles.add(0, new ReceivedEntry(safeName, total, stamp));
+            ReceivedEntry rec = new ReceivedEntry(safeName, total, stamp);
+            receivedFiles.add(0, rec);
+            recordCompletedReceivedFile(rec);
             String prefix = (from != null && !from.isEmpty()) ? (from + " থেকে ") : "";
             toast(prefix + "ফাইল রিসিভ হয়েছে: Downloads/PhoneKhati/" + safeName);
             sendJson(out, "{\"ok\":true,\"name\":" + JSONObject.quote(safeName) + ",\"bytes\":" + total + "}");
