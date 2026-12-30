@@ -194,6 +194,13 @@ export interface ShareDirectTransfer {
   error: string;
 }
 
+export interface ShareRadioStatus {
+  wifiEnabled: boolean;
+  mobileDataOn: boolean;
+  routerWifiOn: boolean;
+  locationEnabled: boolean;
+}
+
 export interface ShareServerStatus {
   running: boolean;
   port: number;
@@ -207,6 +214,7 @@ export interface ShareServerStatus {
   peers?: SharePeer[];
   transfer?: ShareDirectTransfer;
   hotspot?: ShareHotspotInfo;
+  radio?: ShareRadioStatus;
   lastConnectedPeer?: ShareConnectedPeer;
   sharedFiles: ShareSharedFile[];
   receivedFiles: ShareReceivedFile[];
@@ -243,6 +251,7 @@ interface PhoneKhatiNativeGlobal {
   stopLocalHotspot?: () => void;
   openHotspotSettings?: () => void;
   openWifiSettings?: () => void;
+  openWifiPanel?: () => void;
   openTypedFilePicker?: (mimeType: string) => boolean;
   listInstalledApps?: () => string;
   addInstalledAppApk?: (packageName: string) => boolean;
@@ -671,6 +680,18 @@ export function openNativeWifiSettings(): void {
       // ignore
     }
   }
+}
+
+export function openNativeWifiPanel(): void {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.openWifiPanel === 'function') {
+    try {
+      window.PhoneKhatiNative.openWifiPanel();
+      return;
+    } catch {
+      // fallback below
+    }
+  }
+  openNativeWifiSettings();
 }
 
 export function openNativeTypedFilePicker(mimeType: string): boolean {

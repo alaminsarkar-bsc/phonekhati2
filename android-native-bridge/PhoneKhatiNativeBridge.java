@@ -1353,6 +1353,13 @@ public class PhoneKhatiNativeBridge implements TextToSpeech.OnInitListener {
     }
 
     @JavascriptInterface
+    public void openWifiPanel() {
+        if (context instanceof MainActivity) {
+            ((MainActivity) context).openWifiPanel();
+        }
+    }
+
+    @JavascriptInterface
     public boolean openTypedFilePicker(String mimeType) {
         if (context instanceof MainActivity) {
             ((MainActivity) context).launchTypedFilePicker(mimeType);

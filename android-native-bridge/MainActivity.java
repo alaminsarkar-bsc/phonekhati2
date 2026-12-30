@@ -216,6 +216,23 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
+    public void openWifiPanel() {
+        runOnUiThread(() -> {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    Intent panel = new Intent(Settings.Panel.ACTION_WIFI);
+                    startActivity(panel);
+                    return;
+                }
+            } catch (Exception ignored) {}
+            try {
+                Intent fallback = new Intent(Settings.ACTION_WIFI_SETTINGS);
+                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(fallback);
+            } catch (Exception ignored) {}
+        });
+    }
+
     public boolean requestCameraPermission() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
             return true;

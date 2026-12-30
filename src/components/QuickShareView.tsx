@@ -47,6 +47,7 @@ import {
   nativeShareText,
   openNativeHotspotSettings,
   openNativeTypedFilePicker,
+  openNativeWifiPanel,
   pullNativeFileFromPeer,
   readShareServerStatus,
   removeNativeSharedByPackage,
@@ -589,6 +590,7 @@ export function QuickShareView() {
 
   const transfer = status.transfer;
   const hotspot = status.hotspot;
+  const radio = status.radio;
   const queryIsIp = looksLikeIpOrUrl(radarSearch);
   const receivedList = status.receivedFiles || [];
 
@@ -805,6 +807,27 @@ export function QuickShareView() {
               </div>
             )}
 
+            {isNative && radio && !radio.locationEnabled && !hotspot?.active && (
+              <div className="w-full rounded-xl border border-amber-500/45 bg-amber-500/10 px-3.5 py-2.5 text-xs font-medium text-amber-200">
+                অটো-হটস্পট চালু করতে ফোনের Location চালু করুন
+              </div>
+            )}
+
+            {isNative && radio && !activePeer && (radio.routerWifiOn || radio.mobileDataOn) && (
+              <div className="w-full flex items-center justify-between gap-2 rounded-xl border border-slate-700/80 bg-[#070C14] px-3.5 py-2 text-[11px] text-slate-300 text-left">
+                <span>ভালো ও স্থায়ী সংযোগের জন্য অন্য Wi-Fi ও মোবাইল ডেটা বন্ধ রাখুন</span>
+                {radio.routerWifiOn && (
+                  <button
+                    type="button"
+                    onClick={() => openNativeWifiPanel()}
+                    className="text-cyan-300 hover:text-cyan-200 font-semibold whitespace-nowrap cursor-pointer shrink-0"
+                  >
+                    Wi-Fi প্যানেল
+                  </button>
+                )}
+              </div>
+            )}
+
             {/* Primary QR: Receiver Hotspot QR (or optional Browser QR for friends without PhoneKhati) */}
             {!showBrowserQr && hotspot?.active && wifiQrDataUrl ? (
               <div className="space-y-3 flex flex-col items-center">
@@ -923,6 +946,35 @@ export function QuickShareView() {
       {/* ========== SEND STUDIO: PICK FILES FIRST → STICKY "পাঠান" → CAMERA QR SCAN ========== */}
       {stage === 'send_studio' && (
         <div className="space-y-4">
+          {/* Live radio conflict banners (only when actually blocking or interfering) */}
+          {isNative && radio && !radio.wifiEnabled && (
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/45 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+              <span className="font-medium">Wi-Fi সুইচ বন্ধ আছে — হটস্পটে যুক্ত হতে Wi-Fi চালু করুন</span>
+              <button
+                type="button"
+                onClick={() => openNativeWifiPanel()}
+                className="rounded-lg bg-amber-400 px-3 py-1 text-[11px] font-bold text-slate-950 whitespace-nowrap cursor-pointer shrink-0"
+              >
+                Wi-Fi চালু করুন
+              </button>
+            </div>
+          )}
+
+          {isNative && radio && radio.wifiEnabled && !activePeer && (radio.routerWifiOn || radio.mobileDataOn) && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-700/80 bg-[#0C121B] px-3.5 py-2 text-[11px] text-slate-300">
+              <span>ভালো ও স্থায়ী সংযোগের জন্য অন্য Wi-Fi ও মোবাইল ডেটা বন্ধ রাখুন</span>
+              {radio.routerWifiOn && (
+                <button
+                  type="button"
+                  onClick={() => openNativeWifiPanel()}
+                  className="text-cyan-300 hover:text-cyan-200 font-semibold whitespace-nowrap cursor-pointer shrink-0"
+                >
+                  Wi-Fi প্যানেল
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Connection status bar */}
           {(activePeer || hotspot?.joining || hotspot?.joinStatus) && (
             <div
