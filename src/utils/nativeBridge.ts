@@ -43,9 +43,22 @@ export interface NativeStorageBenchResult {
   sizeMb: number;
   writeMbPerSec: number;
   readMbPerSec: number;
+  randWriteMbPerSec?: number;
+  randReadMbPerSec?: number;
+  randWriteIops?: number;
+  randReadIops?: number;
   errors: number;
   busType: string;
   inferredTier: string;
+}
+
+export interface NativeRamBenchResult {
+  sizeMb: number;
+  writeMbPerSec: number;
+  readMbPerSec: number;
+  errors: number;
+  ramTotalMb: number;
+  ramAvailMb: number;
 }
 
 export interface ChargerTelemetry {
@@ -100,6 +113,7 @@ export type VibrateMode = 'short' | 'double' | 'heavy' | 'pulse' | 'sos' | 'stop
 interface PhoneKhatiNativeGlobal {
   getHardwareSnapshot?: () => string;
   runNativeStorageBench?: (sizeMb: number) => string;
+  runNativeRamBench?: (sizeMb: number) => string;
   getChargerTelemetry?: () => string;
   getNetworkLabSnapshot?: () => string;
   vibratePattern?: (mode: string) => boolean;
@@ -201,6 +215,21 @@ export function runNativeStorageBench(sizeMb: number): NativeStorageBenchResult 
       const raw = window.PhoneKhatiNative.runNativeStorageBench(sizeMb);
       if (!raw) return null;
       const parsed = JSON.parse(raw) as NativeStorageBenchResult;
+      if (!parsed || typeof parsed.writeMbPerSec !== 'number') return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function runNativeRamBench(sizeMb: number): NativeRamBenchResult | null {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.runNativeRamBench === 'function') {
+    try {
+      const raw = window.PhoneKhatiNative.runNativeRamBench(sizeMb);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as NativeRamBenchResult;
       if (!parsed || typeof parsed.writeMbPerSec !== 'number') return null;
       return parsed;
     } catch {

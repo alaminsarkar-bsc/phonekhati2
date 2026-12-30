@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { HardDrive, Cpu, ShieldCheck, AlertTriangle, Play, RotateCcw } from 'lucide-react';
 import { TestResult, TestStatus } from '../../types';
-import { readNativeHardwareSnapshot, runNativeStorageBench } from '../../utils/nativeBridge';
+import { readNativeHardwareSnapshot, runNativeRamBench, runNativeStorageBench } from '../../utils/nativeBridge';
 
 interface MemoryStorageTestProps {
   currentResult?: TestResult;
@@ -12,12 +12,18 @@ interface MemoryStorageTestProps {
 
 interface BenchMetrics {
   reportedRam: string;
+  ramWriteMb: number | null;
+  ramReadMb: number | null;
   ramBandwidthMb: number | null;
   ramBitErrors: number;
   storageQuotaGb: string;
   storageUsageMb: string;
   storageWriteMb: number | null;
   storageReadMb: number | null;
+  randWriteMb: number | null;
+  randReadMb: number | null;
+  randWriteIops: number | null;
+  randReadIops: number | null;
   storageIntegrityErrors: number;
   testSizeMb: number;
   latencySpikeMs: number | null;
@@ -127,41 +133,64 @@ export function MemoryStorageTest({
       }
       setProgress(15);
 
-      // 2. Real RAM Allocation & Bit-Flip Pattern Stress Test (32 MB pattern buffer)
-      setStage('RAM বিট-ফ্লিপ ও ব্যান্ডউইথ স্ট্রেস টেস্ট চলছে...');
-      const ramWords = (32 * 1024 * 1024) / 4; // 32 MB
-      const ramBuf = new Uint32Array(ramWords);
-      const tRamStart = performance.now();
+      // 2. Real RAM Sequential Read/Write & Bit-Flip Stress Test (Native Java heap inside APK, JS fallback in web)
+      setStage('RAM রিড/রাইট ও বিট-ফ্লিপ স্ট্রেস টেস্ট চলছে...');
+      let ramWriteSpeed = 0;
+      let ramReadSpeed = 0;
+      let ramBandwidth = 0;
       let ramErrors = 0;
 
-      // Pattern A: 0xAA55AA55
-      for (let i = 0; i < ramWords; i++) ramBuf[i] = 0xaa55aa55 ^ (i & 0xff);
-      for (let i = 0; i < ramWords; i += 8) {
-        if (ramBuf[i] !== ((0xaa55aa55 ^ (i & 0xff)) >>> 0)) ramErrors += 1;
+      if (nativeInfo) {
+        const nativeRam = runNativeRamBench(32);
+        if (nativeRam) {
+          ramWriteSpeed = Math.round(nativeRam.writeMbPerSec);
+          ramReadSpeed = Math.round(nativeRam.readMbPerSec);
+          ramBandwidth = Math.round((ramWriteSpeed + ramReadSpeed) / 2);
+          ramErrors = nativeRam.errors;
+        }
       }
-      // Pattern B: 0x55AA55AA
-      for (let i = 0; i < ramWords; i++) ramBuf[i] = 0x55aa55aa ^ (i & 0xff);
-      for (let i = 0; i < ramWords; i += 8) {
-        if (ramBuf[i] !== ((0x55aa55aa ^ (i & 0xff)) >>> 0)) ramErrors += 1;
+
+      if (ramWriteSpeed === 0 && ramReadSpeed === 0) {
+        const ramWords = (32 * 1024 * 1024) / 4; // 32 MB
+        const ramBuf = new Uint32Array(ramWords);
+        const tRamW = performance.now();
+        for (let i = 0; i < ramWords; i++) ramBuf[i] = 0xaa55aa55 ^ (i & 0xff);
+        for (let i = 0; i < ramWords; i++) ramBuf[i] = 0x55aa55aa ^ (i & 0xff);
+        const wSec = Math.max(0.01, (performance.now() - tRamW) / 1000);
+        ramWriteSpeed = Math.round((32 * 2) / wSec);
+
+        const tRamR = performance.now();
+        for (let i = 0; i < ramWords; i += 4) {
+          if (ramBuf[i] !== ((0x55aa55aa ^ (i & 0xff)) >>> 0)) ramErrors += 1;
+        }
+        const rSec = Math.max(0.01, (performance.now() - tRamR) / 1000);
+        ramReadSpeed = Math.round((32 * 0.25) / rSec);
+        ramBandwidth = Math.round((ramWriteSpeed + ramReadSpeed) / 2);
       }
-      const ramElapsedSec = Math.max(0.01, (performance.now() - tRamStart) / 1000);
-      const ramBandwidth = Math.round((32 * 2.25) / ramElapsedSec);
       setProgress(40);
 
-      // 3. Real eMMC / UFS Storage Benchmark (Native fsync file I/O in APK, IndexedDB fallback in web preview)
+      // 3. Real eMMC / UFS Storage Benchmark (Native fsync + Random 4K in APK, IndexedDB fallback in web preview)
       let writeSpeed = 0;
       let readSpeed = 0;
+      let randWriteMb: number | null = null;
+      let randReadMb: number | null = null;
+      let randWriteIops: number | null = null;
+      let randReadIops: number | null = null;
       let integrityErrors = 0;
       let maxWriteMs = 0;
       let nativeTierHint: string | null = null;
 
       if (nativeInfo) {
-        setStage(`নেটিভ ফ্ল্যাশ (fsync) রাইট ও রিড বেঞ্চমার্ক (${chosenMb} MB)...`);
+        setStage(`নেটিভ ফ্ল্যাশ Seq ও Random 4K বেঞ্চমার্ক (${chosenMb} MB)...`);
         await new Promise((r) => setTimeout(r, 60));
         const nativeBench = runNativeStorageBench(chosenMb);
         if (nativeBench) {
           writeSpeed = Math.round(nativeBench.writeMbPerSec);
           readSpeed = Math.round(nativeBench.readMbPerSec);
+          randWriteMb = nativeBench.randWriteMbPerSec ?? null;
+          randReadMb = nativeBench.randReadMbPerSec ?? null;
+          randWriteIops = nativeBench.randWriteIops ?? null;
+          randReadIops = nativeBench.randReadIops ?? null;
           integrityErrors = nativeBench.errors;
           nativeTierHint = nativeBench.inferredTier;
           setProgress(96);
@@ -247,12 +276,18 @@ export function MemoryStorageTest({
 
       const finalMetrics: BenchMetrics = {
         reportedRam: reportedRamLabel,
+        ramWriteMb: ramWriteSpeed,
+        ramReadMb: ramReadSpeed,
         ramBandwidthMb: ramBandwidth,
         ramBitErrors: ramErrors,
         storageQuotaGb: quotaGb,
         storageUsageMb: usageMb,
         storageWriteMb: writeSpeed,
         storageReadMb: readSpeed,
+        randWriteMb,
+        randReadMb,
+        randWriteIops,
+        randReadIops,
         storageIntegrityErrors: integrityErrors,
         testSizeMb: chosenMb,
         latencySpikeMs: Math.round(maxWriteMs),
@@ -328,7 +363,7 @@ export function MemoryStorageTest({
           className="min-h-[42px] inline-flex items-center gap-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-60 px-4 py-2 text-sm font-semibold text-slate-950 cursor-pointer whitespace-nowrap"
         >
           {running ? <RotateCcw className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
-          {running ? 'স্ট্রেস টেস্ট চলছে...' : `${sizeMb} MB অ্যান্টি-ফেক টেস্ট চালান`}
+          {running ? 'রিড/রাইট টেস্ট চলছে...' : `${sizeMb} MB রিড/রাইট টেস্ট চালান`}
         </button>
       </div>
 
@@ -355,73 +390,75 @@ export function MemoryStorageTest({
         </div>
       )}
 
-      {/* Telemetry Readouts */}
+      {/* Telemetry Readouts: RAM Read/Write + Storage Seq + Random 4K */}
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
         <div className="rounded-xl border border-slate-800 bg-[#0A1018] p-3.5">
           <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
-            <Cpu className="w-3.5 h-3.5 text-cyan-400" /> RAM রিপোর্টেড
+            <Cpu className="w-3.5 h-3.5 text-cyan-400" /> RAM Write স্পিড
           </div>
-          <div className="font-mono tabular-nums text-base font-semibold text-slate-100 mt-1">
-            {reportedRamLabel}
+          <div className="font-mono tabular-nums text-base font-semibold text-cyan-300 mt-1">
+            {metrics?.ramWriteMb != null ? `${metrics.ramWriteMb} MB/s` : '—'}
           </div>
+          <div className="text-[10px] text-slate-400 mt-0.5 truncate">{reportedRamLabel}</div>
         </div>
 
         <div className="rounded-xl border border-slate-800 bg-[#0A1018] p-3.5">
-          <div className="text-[11px] text-slate-400">RAM ব্যান্ডউইথ ও ত্রুটি</div>
+          <div className="text-[11px] text-slate-400">RAM Read স্পিড ও ত্রুটি</div>
           <div className="font-mono tabular-nums text-base font-semibold text-emerald-300 mt-1">
-            {metrics
-              ? `${metrics.ramBandwidthMb} MB/s · ${metrics.ramBitErrors} err`
-              : currentResult?.metrics?.['RAM স্পিড'] || '—'}
+            {metrics?.ramReadMb != null ? `${metrics.ramReadMb} MB/s` : '—'}
+          </div>
+          <div className="font-mono text-[10px] text-slate-400 mt-0.5">
+            বিট ত্রুটি: {metrics ? metrics.ramBitErrors : 0} টি
           </div>
         </div>
 
         <div className="rounded-xl border border-slate-800 bg-[#0A1018] p-3.5">
           <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
-            <HardDrive className="w-3.5 h-3.5 text-cyan-400" /> রাইট স্পিড
+            <HardDrive className="w-3.5 h-3.5 text-cyan-400" /> স্টোরেজ Seq Write
           </div>
           <div className="font-mono tabular-nums text-base font-semibold text-cyan-300 mt-1">
             {metrics?.storageWriteMb != null
               ? `${metrics.storageWriteMb} MB/s`
               : currentResult?.metrics?.['রাইট স্পিড'] || '—'}
           </div>
+          <div className="text-[10px] text-slate-400 mt-0.5">
+            {nativeInfo ? 'নেটিভ fsync মোড' : 'IndexedDB মোড'}
+          </div>
         </div>
 
         <div className="rounded-xl border border-slate-800 bg-[#0A1018] p-3.5">
-          <div className="text-[11px] text-slate-400">রিড স্পিড</div>
+          <div className="text-[11px] text-slate-400">স্টোরেজ Seq Read</div>
           <div className="font-mono tabular-nums text-base font-semibold text-slate-100 mt-1">
             {metrics?.storageReadMb != null
               ? `${metrics.storageReadMb} MB/s`
               : currentResult?.metrics?.['রিড স্পিড'] || '—'}
           </div>
-        </div>
-
-        <div className="rounded-xl border border-slate-800 bg-[#0A1018] p-3.5">
-          <div className="text-[11px] text-slate-400">হ্যাশ ইন্টিগ্রিটি ত্রুটি</div>
-          <div
-            className={`font-mono tabular-nums text-base font-semibold mt-1 ${
-              metrics && metrics.storageIntegrityErrors > 0
-                ? 'text-rose-400'
-                : 'text-emerald-400'
-            }`}
-          >
-            {metrics ? `${metrics.storageIntegrityErrors} টি` : '—'}
+          <div className="text-[10px] text-slate-400 mt-0.5 truncate">
+            হ্যাশ ত্রুটি: {metrics ? `${metrics.storageIntegrityErrors} টি` : '—'}
           </div>
         </div>
 
         <div className="rounded-xl border border-slate-800 bg-[#0A1018] p-3.5">
-          <div className="text-[11px] text-slate-400">
-            {nativeInfo ? 'আসল মোট স্টোরেজ (বাস টাইপ)' : 'স্টোরেজ কোটা'}
+          <div className="text-[11px] text-slate-400">Random 4K Write</div>
+          <div className="font-mono tabular-nums text-base font-semibold text-amber-300 mt-1">
+            {metrics?.randWriteMb != null ? `${metrics.randWriteMb} MB/s` : '—'}
           </div>
-          <div className="font-mono tabular-nums text-sm sm:text-base font-semibold text-slate-100 mt-1 break-words">
-            {nativeInfo
-              ? `${nativeInfo.storageTotalGb} GB${
-                  nativeInfo.storageBusType && !nativeInfo.storageBusType.startsWith('SELinux')
-                    ? ` · ${nativeInfo.storageBusType}`
-                    : ''
-                }`
-              : metrics
-              ? metrics.storageQuotaGb
-              : '—'}
+          <div className="font-mono text-[10px] text-slate-400 mt-0.5">
+            {metrics?.randWriteIops != null ? `${metrics.randWriteIops} IOPS` : 'APK নেটিভ বেঞ্চমার্ক'}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-800 bg-[#0A1018] p-3.5">
+          <div className="text-[11px] text-slate-400">Random 4K Read</div>
+          <div className="font-mono tabular-nums text-base font-semibold text-emerald-300 mt-1">
+            {metrics?.randReadMb != null ? `${metrics.randReadMb} MB/s` : '—'}
+          </div>
+          <div className="font-mono text-[10px] text-slate-400 mt-0.5">
+            {metrics?.randReadIops != null
+              ? `${metrics.randReadIops} IOPS`
+              : nativeInfo
+              ? `${nativeInfo.storageTotalGb} GB ${nativeInfo.storageBusType && !nativeInfo.storageBusType.startsWith('SELinux') ? `· ${nativeInfo.storageBusType}` : ''}`
+              : 'APK নেটিভ বেঞ্চমার্ক'}
           </div>
         </div>
       </div>

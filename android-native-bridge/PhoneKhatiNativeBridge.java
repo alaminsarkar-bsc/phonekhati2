@@ -449,6 +449,50 @@ public class PhoneKhatiNativeBridge implements TextToSpeech.OnInitListener {
             double readSec = Math.max(0.01, (System.nanoTime() - readStart) / 1_000_000_000.0);
             double readMbPerSec = Math.round((clampedMb / readSec) * 10.0) / 10.0;
 
+            // Random 4KB Read / Write benchmark on real flash file (like AndroBench / CPDT)
+            double randWriteMb = 0.0;
+            double randReadMb = 0.0;
+            int randWriteIops = 0;
+            int randReadIops = 0;
+            java.io.RandomAccessFile raf = null;
+            try {
+                int randCount = 256; // 256 x 4KB ops (fast & real)
+                int k4 = 4096;
+                byte[] k4Buf = new byte[k4];
+                for (int i = 0; i < k4; i++) k4Buf[i] = (byte) ((i * 37) & 0xff);
+                long fileLen = tmpFile.length();
+                int maxSlots = Math.max(1, (int) (fileLen / k4));
+                java.util.Random rng = new java.util.Random(42L);
+                long[] offsets = new long[randCount];
+                for (int i = 0; i < randCount; i++) {
+                    offsets[i] = (long) rng.nextInt(maxSlots) * k4;
+                }
+
+                raf = new java.io.RandomAccessFile(tmpFile, "rw");
+                long rwStart = System.nanoTime();
+                for (int i = 0; i < randCount; i++) {
+                    raf.seek(offsets[i]);
+                    raf.write(k4Buf);
+                }
+                raf.getFD().sync();
+                double rwSec = Math.max(0.005, (System.nanoTime() - rwStart) / 1_000_000_000.0);
+                randWriteIops = (int) Math.round(randCount / rwSec);
+                randWriteMb = Math.round((((randCount * (double) k4) / (1024.0 * 1024.0)) / rwSec) * 100.0) / 100.0;
+
+                byte[] read4k = new byte[k4];
+                long rrStart = System.nanoTime();
+                for (int i = 0; i < randCount; i++) {
+                    raf.seek(offsets[i]);
+                    raf.readFully(read4k);
+                }
+                double rrSec = Math.max(0.005, (System.nanoTime() - rrStart) / 1_000_000_000.0);
+                randReadIops = (int) Math.round(randCount / rrSec);
+                randReadMb = Math.round((((randCount * (double) k4) / (1024.0 * 1024.0)) / rrSec) * 100.0) / 100.0;
+            } catch (Exception ignored) {
+            } finally {
+                try { if (raf != null) raf.close(); } catch (Exception ignored) {}
+            }
+
             String bootDev = readSystemProp("ro.boot.bootdevice");
             String emmcModel = readFirstSysFile(new String[]{
                 "/sys/block/mmcblk0/device/name",
@@ -461,6 +505,10 @@ public class PhoneKhatiNativeBridge implements TextToSpeech.OnInitListener {
             out.put("sizeMb", clampedMb);
             out.put("writeMbPerSec", writeMbPerSec);
             out.put("readMbPerSec", readMbPerSec);
+            out.put("randWriteMbPerSec", randWriteMb);
+            out.put("randReadMbPerSec", randReadMb);
+            out.put("randWriteIops", randWriteIops);
+            out.put("randReadIops", randReadIops);
             out.put("errors", errors);
             out.put("busType", busType);
             out.put("inferredTier", inferFlashTier(writeMbPerSec, readMbPerSec, busType));
@@ -471,6 +519,58 @@ public class PhoneKhatiNativeBridge implements TextToSpeech.OnInitListener {
             try {
                 if (tmpFile.exists()) tmpFile.delete();
             } catch (Exception ignored) {}
+        }
+    }
+
+    @JavascriptInterface
+    public String runNativeRamBench(int sizeMb) {
+        int clampedMb = Math.max(8, Math.min(64, sizeMb));
+        int wordCount = (clampedMb * 1024 * 1024) / 4;
+        int errors = 0;
+        try {
+            int[] buf = new int[wordCount];
+
+            // Sequential Write pass (two alternating bit-flip patterns)
+            long wStart = System.nanoTime();
+            for (int i = 0; i < wordCount; i++) {
+                buf[i] = 0xAA55AA55 ^ (i & 0xFF);
+            }
+            for (int i = 0; i < wordCount; i++) {
+                buf[i] = 0x55AA55AA ^ (i & 0xFF);
+            }
+            double wSec = Math.max(0.005, (System.nanoTime() - wStart) / 1_000_000_000.0);
+            double writeMbPerSec = Math.round(((clampedMb * 2.0) / wSec) * 10.0) / 10.0;
+
+            // Sequential Read + bit-flip integrity verification
+            long rStart = System.nanoTime();
+            long checksum = 0;
+            for (int i = 0; i < wordCount; i++) {
+                int v = buf[i];
+                if (v != (0x55AA55AA ^ (i & 0xFF))) {
+                    errors++;
+                }
+                checksum += v;
+            }
+            double rSec = Math.max(0.005, (System.nanoTime() - rStart) / 1_000_000_000.0);
+            double readMbPerSec = Math.round((clampedMb / rSec) * 10.0) / 10.0;
+
+            ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+            ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+            if (am != null) am.getMemoryInfo(mi);
+
+            JSONObject out = new JSONObject();
+            out.put("sizeMb", clampedMb);
+            out.put("writeMbPerSec", writeMbPerSec);
+            out.put("readMbPerSec", readMbPerSec);
+            out.put("errors", errors);
+            out.put("ramTotalMb", mi.totalMem / (1024L * 1024L));
+            out.put("ramAvailMb", mi.availMem / (1024L * 1024L));
+            out.put("checksum", checksum);
+            return out.toString();
+        } catch (OutOfMemoryError oom) {
+            return "{\"error\":\"oom\"}";
+        } catch (Exception e) {
+            return "{}";
         }
     }
 

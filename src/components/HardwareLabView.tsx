@@ -18,7 +18,10 @@ import {
   AlertTriangle,
   CheckCircle2,
   XCircle,
+  HardDrive,
 } from 'lucide-react';
+import { TestResult } from '../types';
+import { MemoryStorageTest } from './tests/MemoryStorageTest';
 import {
   ChargerTelemetry,
   NetworkLabSnapshot,
@@ -30,7 +33,12 @@ import {
   readSecurityCheck,
 } from '../utils/nativeBridge';
 
-type LabSubTab = 'charger' | 'network' | 'cleaner' | 'security' | 'cpu';
+type LabSubTab = 'memory' | 'charger' | 'network' | 'cleaner' | 'security' | 'cpu';
+
+interface HardwareLabViewProps {
+  memoryResult?: TestResult;
+  onSaveMemory?: (result: Omit<TestResult, 'id' | 'updatedAt'>) => void;
+}
 
 interface WattSample {
   t: number;
@@ -87,8 +95,8 @@ function wifiSignalLabel(rssi: number): string {
   return 'দুর্বল';
 }
 
-export function HardwareLabView() {
-  const [subTab, setSubTab] = useState<LabSubTab>('charger');
+export function HardwareLabView({ memoryResult, onSaveMemory }: HardwareLabViewProps) {
+  const [subTab, setSubTab] = useState<LabSubTab>('memory');
 
   // ---------- 1. CHARGER WATTAGE STATE ----------
   const [charger, setCharger] = useState<ChargerTelemetry | null>(null);
@@ -418,6 +426,7 @@ export function HardwareLabView() {
   }, [cpuSamples]);
 
   const subTabs: Array<{ id: LabSubTab; label: string; icon: typeof Zap }> = [
+    { id: 'memory', label: 'RAM ও স্টোরেজ', icon: HardDrive },
     { id: 'charger', label: 'চার্জার (W)', icon: Zap },
     { id: 'network', label: 'নেটওয়ার্ক ও GPS', icon: Wifi },
     { id: 'cleaner', label: 'স্পিকার ও ভাইব্রেশন', icon: Droplets },
@@ -457,6 +466,16 @@ export function HardwareLabView() {
           );
         })}
       </div>
+
+      {/* ================= 0. RAM & STORAGE READ/WRITE BENCHMARK ================= */}
+      {subTab === 'memory' && (
+        <section className="rounded-2xl border border-slate-800 bg-[#0C121B] p-4 sm:p-5">
+          <MemoryStorageTest
+            currentResult={memoryResult}
+            onSave={(res) => onSaveMemory?.(res)}
+          />
+        </section>
+      )}
 
       {/* ================= 1. CHARGER WATTAGE TEST ================= */}
       {subTab === 'charger' && (

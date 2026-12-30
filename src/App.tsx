@@ -511,7 +511,12 @@ export default function App() {
           </div>
         )}
 
-        {tab === 'lab' && <HardwareLabView />}
+        {tab === 'lab' && (
+          <HardwareLabView
+            memoryResult={results.memory_storage}
+            onSaveMemory={(res) => saveTestResult('memory_storage', res)}
+          />
+        )}
 
         {tab === 'info' && <DeviceInfoView />}
 
