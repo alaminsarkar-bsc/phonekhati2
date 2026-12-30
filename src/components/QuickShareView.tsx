@@ -178,28 +178,28 @@ export function QuickShareView() {
     return () => window.clearInterval(timer);
   }, [isNative, syncStatus]);
 
-  // Auto-enter Studio when a friend connects to us
+  // Auto-attach peer (and enter Studio from connect screens) whenever a friend connects to us
   useEffect(() => {
     const lp = status.lastConnectedPeer;
     if (!lp || !lp.atMs || lp.atMs <= lastSeenConnectAtRef.current) return;
     lastSeenConnectAtRef.current = lp.atMs;
+    setConnectedPeer({
+      deviceId: lp.deviceId,
+      deviceName: lp.deviceName,
+      model: '',
+      code: lp.code,
+      ip: lp.ip,
+      port: 8787,
+      url: lp.url,
+      sharedCount: 0,
+      lastSeenMs: lp.atMs,
+      source: 'direct',
+    });
     if (stage === 'connect_send' || stage === 'connect_receive') {
-      setConnectedPeer({
-        deviceId: lp.deviceId,
-        deviceName: lp.deviceName,
-        model: '',
-        code: lp.code,
-        ip: lp.ip,
-        port: 8787,
-        url: lp.url,
-        sharedCount: 0,
-        lastSeenMs: lp.atMs,
-        source: 'direct',
-      });
       setStage('studio');
       setCategory('apps');
-      showToast(`${lp.deviceName} যুক্ত হয়েছে`);
     }
+    showToast(`${lp.deviceName} যুক্ত হয়েছে`);
   }, [status.lastConnectedPeer, stage]);
 
   // Generate Hotspot Wi-Fi QR
@@ -520,16 +520,24 @@ export function QuickShareView() {
       showToast('আগে অন্তত ১টি ফাইল বা অ্যাপ বাছাই করুন');
       return;
     }
-    if (connectedPeer && isNative) {
-      if (sendNativeFilesToPeer(connectedPeer.url)) {
-        showToast(`${connectedPeer.deviceName}-এ পাঠানো হচ্ছে`);
+    const targetPeer = connectedPeer || (peers.length > 0 ? peers[0] : null);
+    if (targetPeer && isNative) {
+      setConnectedPeer(targetPeer);
+      if (sendNativeFilesToPeer(targetPeer.url)) {
+        showToast(`${targetPeer.deviceName}-এ পাঠানো হচ্ছে...`);
         window.setTimeout(syncStatus, 250);
+      } else {
+        showToast('পাঠানো শুরু করা যায়নি — অন্য ফোনটি যুক্ত আছে কি দেখুন');
       }
       return;
     }
-    setShowBrowserQr(true);
+    // No peer connected yet: ensure Hotspot QR is ready so the receiver can scan and connect
+    setShowBrowserQr(false);
     setStage('connect_send');
-    showToast('QR স্ক্যান করলেই ডাউনলোড শুরু হবে');
+    if (isNative && !hotspot?.active && !hotspot?.starting) {
+      startNativeLocalHotspot();
+    }
+    showToast('অন্য ফোন দিয়ে এই হটস্পট QR স্ক্যান করলেই পাঠানো যাবে');
   };
 
   const handleSaveName = () => {
@@ -837,14 +845,26 @@ export function QuickShareView() {
                   <button
                     key={p.deviceId}
                     type="button"
-                    onClick={() => handleConnectPeer(p, false)}
+                    onClick={() => {
+                      if (sharedList.length > 0 && isNative) {
+                        setConnectedPeer(p);
+                        if (sendNativeFilesToPeer(p.url)) {
+                          showToast(`${p.deviceName}-এ ${sharedList.length}টি ফাইল পাঠানো হচ্ছে...`);
+                          window.setTimeout(syncStatus, 250);
+                        }
+                      } else {
+                        handleConnectPeer(p, false);
+                      }
+                    }}
                     className="w-full rounded-xl border border-emerald-500/50 bg-emerald-500/10 hover:bg-emerald-500/20 px-4 py-3 flex items-center justify-between gap-3 cursor-pointer"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
                       <Smartphone className="w-4 h-4 text-emerald-300 shrink-0" />
                       <span className="text-sm font-bold text-slate-50 truncate">{p.deviceName}</span>
                     </div>
-                    <span className="text-xs font-bold text-emerald-300 shrink-0">পাঠান →</span>
+                    <span className="rounded-lg bg-emerald-500 px-3 py-1 text-xs font-bold text-slate-950 shrink-0">
+                      {sharedList.length > 0 ? 'পাঠান' : 'যুক্ত হোন'}
+                    </span>
                   </button>
                 ))}
               </div>
@@ -1224,10 +1244,21 @@ export function QuickShareView() {
             </div>
           )}
 
-          {/* Clean Bottom Send Action Bar */}
-          <div className="rounded-2xl border border-cyan-500/40 bg-[#0A131E] px-4 py-3 flex items-center justify-between gap-3">
-            <div className="text-xs font-semibold text-slate-100 min-w-0 truncate">
-              {sharedList.length}টি · <span className="font-mono text-cyan-300">{formatBytes(totalSelectedBytes)}</span>
+          {/* Sticky Bottom Send Action Bar (always visible after selecting files) */}
+          <div className="sticky bottom-3 z-30 rounded-2xl border border-cyan-500/50 bg-[#0A131E]/95 backdrop-blur-md px-4 py-3 flex items-center justify-between gap-3 shadow-[0_12px_32px_rgba(0,0,0,0.7)]">
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-slate-100 truncate">
+                {sharedList.length}টি বাছাই · <span className="font-mono text-cyan-300">{formatBytes(totalSelectedBytes)}</span>
+              </div>
+              <div className="text-[10px] truncate mt-0.5">
+                {connectedPeer || peers.length > 0 ? (
+                  <span className="text-emerald-400">
+                    যুক্ত: {(connectedPeer || peers[0]).deviceName}
+                  </span>
+                ) : (
+                  <span className="text-slate-400">পাঠাতে ক্লিক করলে হটস্পট QR দেখাবে</span>
+                )}
+              </div>
             </div>
             <div className="flex items-center gap-2 shrink-0">
               {sharedList.length > 0 && (
@@ -1249,11 +1280,11 @@ export function QuickShareView() {
               <button
                 type="button"
                 onClick={handleSendNow}
-                disabled={Boolean(transfer?.active)}
-                className="min-h-[42px] rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 px-5 text-sm font-bold text-slate-950 inline-flex items-center gap-1.5 cursor-pointer"
+                disabled={Boolean(transfer?.active) || sharedList.length === 0}
+                className="min-h-[44px] rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-45 px-6 text-sm font-bold text-slate-950 inline-flex items-center gap-1.5 cursor-pointer shadow-[0_0_20px_rgba(34,211,238,0.28)]"
               >
                 <Send className="w-4 h-4" />
-                পাঠান ({sharedList.length})
+                পাঠান
               </button>
             </div>
           </div>

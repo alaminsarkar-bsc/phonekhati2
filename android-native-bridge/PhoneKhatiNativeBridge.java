@@ -1404,4 +1404,12 @@ public class PhoneKhatiNativeBridge implements TextToSpeech.OnInitListener {
     public void disconnectJoinedHotspot() {
         if (shareServer != null) shareServer.disconnectJoinedHotspot();
     }
+
+    @JavascriptInterface
+    public boolean requestCameraPermission() {
+        if (context instanceof MainActivity) {
+            return ((MainActivity) context).requestCameraPermission();
+        }
+        return true;
+    }
 }

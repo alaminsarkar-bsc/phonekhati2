@@ -251,6 +251,7 @@ interface PhoneKhatiNativeGlobal {
   startReceiveMode?: () => boolean;
   connectToHotspotWifi?: (ssid: string, password: string) => boolean;
   disconnectJoinedHotspot?: () => void;
+  requestCameraPermission?: () => boolean;
   speak?: (text: string) => void;
   stopSpeak?: () => void;
   savePngReport?: (dataUrl: string, fileName: string) => boolean;
@@ -755,4 +756,15 @@ export function disconnectNativeJoinedHotspot(): void {
       // ignore
     }
   }
+}
+
+export function requestNativeCameraPermission(): boolean {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.requestCameraPermission === 'function') {
+    try {
+      return Boolean(window.PhoneKhatiNative.requestCameraPermission());
+    } catch {
+      return true;
+    }
+  }
+  return true;
 }

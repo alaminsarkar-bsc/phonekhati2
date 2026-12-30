@@ -100,10 +100,13 @@ jobs:
             } else if (!xml.includes("android.intent.category.LAUNCHER")) {
               add += `    <queries>\n        <intent>\n            <action android:name="android.intent.action.MAIN" />\n            <category android:name="android.intent.category.LAUNCHER" />\n        </intent>\n    </queries>\n`;
             }
+            if (!xml.includes("usesCleartextTraffic")) {
+              xml = xml.replace("<application", "<application android:usesCleartextTraffic=\"true\"");
+            }
             if (add) {
               xml = xml.replace("</manifest>", add + "</manifest>");
-              fs.writeFileSync(p, xml, "utf8");
             }
+            fs.writeFileSync(p, xml, "utf8");
             console.log("=== Final AndroidManifest.xml ===");
             console.log(xml);
           '

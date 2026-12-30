@@ -19,6 +19,7 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
     public static final int REQ_PICK_SHARE_FILES = 4099;
     public static final int REQ_HOTSPOT_PERMS = 4100;
+    public static final int REQ_CAMERA_PERM = 4102;
     private PhoneKhatiNativeBridge nativeBridge;
     private PhoneKhatiShareServer shareServer;
 
@@ -165,6 +166,21 @@ public class MainActivity extends BridgeActivity {
                 startActivity(intent);
             } catch (Exception ignored) {}
         });
+    }
+
+    public boolean requestCameraPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            return true;
+        }
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            return true;
+        }
+        runOnUiThread(() -> {
+            try {
+                requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA_PERM);
+            } catch (Exception ignored) {}
+        });
+        return false;
     }
 
     @Override

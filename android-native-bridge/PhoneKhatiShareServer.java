@@ -16,9 +16,12 @@ import android.graphics.Canvas;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.net.ConnectivityManager;
+import android.net.DhcpInfo;
+import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
+import android.net.RouteInfo;
 import android.net.Uri;
 import android.net.wifi.SoftApConfiguration;
 import android.net.wifi.WifiConfiguration;
@@ -285,7 +288,10 @@ public class PhoneKhatiShareServer {
         ServerSocket ss = null;
         for (int p : HTTP_CANDIDATE_PORTS) {
             try {
-                ss = new ServerSocket(p);
+                ServerSocket candidate = new ServerSocket();
+                candidate.setReuseAddress(true);
+                candidate.bind(new InetSocketAddress(p));
+                ss = candidate;
                 break;
             } catch (Exception ignored) {}
         }
@@ -447,26 +453,134 @@ public class PhoneKhatiShareServer {
     }
 
     private List<String> getLocalIpv4s() {
-        List<String> ips = new ArrayList<>();
+        List<String> priorityHotspot = new ArrayList<>();
+        List<String> lan192 = new ArrayList<>();
+        List<String> others = new ArrayList<>();
         try {
             Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
             while (ifaces != null && ifaces.hasMoreElements()) {
                 NetworkInterface nif = ifaces.nextElement();
                 if (!nif.isUp() || nif.isLoopback()) continue;
+                String ifaceName = nif.getName() != null ? nif.getName().toLowerCase(Locale.ROOT) : "";
+                boolean isWifiOrAp = ifaceName.contains("wlan") || ifaceName.contains("swlan")
+                    || ifaceName.contains("ap") || ifaceName.contains("p2p") || ifaceName.contains("softap");
+                boolean isCell = ifaceName.startsWith("rmnet") || ifaceName.startsWith("ccmni")
+                    || ifaceName.startsWith("clat") || ifaceName.startsWith("tun");
+                if (isCell) continue;
                 Enumeration<InetAddress> addrs = nif.getInetAddresses();
                 while (addrs.hasMoreElements()) {
                     InetAddress addr = addrs.nextElement();
                     if (addr instanceof Inet4Address && !addr.isLoopbackAddress()) {
                         String ip = addr.getHostAddress();
-                        if (ip != null && !ip.startsWith("127.")) {
-                            if (ip.startsWith("192.168.")) ips.add(0, ip);
-                            else ips.add(ip);
+                        if (ip == null || ip.startsWith("127.")) continue;
+                        if (isWifiOrAp && ip.startsWith("192.168.")) {
+                            priorityHotspot.add(0, ip);
+                        } else if (ip.startsWith("192.168.")) {
+                            lan192.add(ip);
+                        } else if (isWifiOrAp) {
+                            priorityHotspot.add(ip);
+                        } else {
+                            others.add(ip);
                         }
                     }
                 }
             }
         } catch (Exception ignored) {}
-        return ips;
+        List<String> out = new ArrayList<>();
+        out.addAll(priorityHotspot);
+        out.addAll(lan192);
+        out.addAll(others);
+        return out;
+    }
+
+    private String formatIpv4Int(int ip) {
+        return (ip & 0xFF) + "." + ((ip >> 8) & 0xFF) + "." + ((ip >> 16) & 0xFF) + "." + ((ip >> 24) & 0xFF);
+    }
+
+    private List<String> getGatewayCandidates(Network network) {
+        List<String> out = new ArrayList<>();
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && network != null) {
+                ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm != null) {
+                    LinkProperties lp = cm.getLinkProperties(network);
+                    if (lp != null) {
+                        for (RouteInfo ri : lp.getRoutes()) {
+                            InetAddress gw = ri.getGateway();
+                            if (gw instanceof Inet4Address) {
+                                String s = gw.getHostAddress();
+                                if (s != null && !s.equals("0.0.0.0") && !s.startsWith("127.") && !out.contains(s)) {
+                                    out.add(0, s);
+                                }
+                            }
+                        }
+                        for (android.net.LinkAddress la : lp.getLinkAddresses()) {
+                            InetAddress a = la.getAddress();
+                            if (a instanceof Inet4Address) {
+                                String s = a.getHostAddress();
+                                if (s != null) {
+                                    int dot = s.lastIndexOf('.');
+                                    if (dot > 0) {
+                                        String gwGuess = s.substring(0, dot + 1) + "1";
+                                        if (!gwGuess.equals(s) && !out.contains(gwGuess)) out.add(gwGuess);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        try {
+            WifiManager wm = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) {
+                @SuppressWarnings("deprecation")
+                DhcpInfo dhcp = wm.getDhcpInfo();
+                if (dhcp != null && dhcp.gateway != 0) {
+                    String gw = formatIpv4Int(dhcp.gateway);
+                    if (!gw.equals("0.0.0.0") && !out.contains(gw)) out.add(gw);
+                }
+            }
+        } catch (Exception ignored) {}
+        for (String ip : getLocalIpv4s()) {
+            int dot = ip.lastIndexOf('.');
+            if (dot > 0) {
+                String gwGuess = ip.substring(0, dot + 1) + "1";
+                if (!gwGuess.equals(ip) && !out.contains(gwGuess)) out.add(gwGuess);
+            }
+        }
+        for (String known : new String[]{"192.168.43.1", "192.168.49.1", "192.168.137.1", "192.168.225.1"}) {
+            if (!out.contains(known)) out.add(known);
+        }
+        return out;
+    }
+
+    private HttpURLConnection openPeerConnection(String urlStr) throws Exception {
+        URL url = new URL(urlStr);
+        Network net = joinedHotspotNetwork;
+        if (net != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            try {
+                return (HttpURLConnection) net.openConnection(url);
+            } catch (Exception ignored) {}
+        }
+        return (HttpURLConnection) url.openConnection();
+    }
+
+    private String guessMimeFromName(String name) {
+        String lower = name != null ? name.toLowerCase(Locale.ROOT) : "";
+        if (lower.endsWith(".apk")) return "application/vnd.android.package-archive";
+        if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+        if (lower.endsWith(".png")) return "image/png";
+        if (lower.endsWith(".webp")) return "image/webp";
+        if (lower.endsWith(".gif")) return "image/gif";
+        if (lower.endsWith(".mp4")) return "video/mp4";
+        if (lower.endsWith(".mkv")) return "video/x-matroska";
+        if (lower.endsWith(".mp3")) return "audio/mpeg";
+        if (lower.endsWith(".m4a")) return "audio/mp4";
+        if (lower.endsWith(".wav")) return "audio/wav";
+        if (lower.endsWith(".pdf")) return "application/pdf";
+        if (lower.endsWith(".zip")) return "application/zip";
+        return "application/octet-stream";
     }
 
     private void handleBeaconPayload(String raw, String senderIp, String source) {
@@ -534,6 +648,15 @@ public class PhoneKhatiShareServer {
                     }
                 } catch (Exception ignored) {}
 
+                // First: hit exact Hotspot gateway IPs immediately (fastest path on Android hotspots)
+                for (String gw : getGatewayCandidates(joinedHotspotNetwork)) {
+                    if (localIps.contains(gw)) continue;
+                    for (int p : PROBE_PORTS) {
+                        if (!running) return;
+                        if (probePeer(gw, p, "gateway")) break;
+                    }
+                }
+
                 if (localIps.isEmpty()) return;
                 scanner = Executors.newFixedThreadPool(24);
                 // Scan up to 2 unique /24 subnets (covers hotspot + Wi-Fi cleanly)
@@ -574,11 +697,11 @@ public class PhoneKhatiShareServer {
     private boolean probePeer(String ip, int targetPort, String source) {
         HttpURLConnection conn = null;
         try {
-            URL url = new URL("http://" + ip + ":" + targetPort + "/pk-discover");
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setConnectTimeout(260);
-            conn.setReadTimeout(360);
+            conn = openPeerConnection("http://" + ip + ":" + targetPort + "/pk-discover");
+            conn.setConnectTimeout(450);
+            conn.setReadTimeout(650);
             conn.setRequestMethod("GET");
+            conn.setRequestProperty("Connection", "close");
             if (conn.getResponseCode() == 200) {
                 String body = readStreamString(conn.getInputStream());
                 if (body.contains("\"PhoneKhati\"")) {
@@ -653,10 +776,12 @@ public class PhoneKhatiShareServer {
                 + "&id=" + URLEncoder.encode(deviceId, "UTF-8")
                 + "&port=" + port
                 + "&url=" + URLEncoder.encode(myUrl, "UTF-8");
-            conn = (HttpURLConnection) new URL(peerUrl + q).openConnection();
-            conn.setConnectTimeout(1500);
-            conn.setReadTimeout(1500);
+            conn = openPeerConnection(peerUrl + q);
+            conn.setConnectTimeout(2500);
+            conn.setReadTimeout(2500);
             conn.setRequestMethod("POST");
+            conn.setRequestProperty("Content-Length", "0");
+            conn.setRequestProperty("Connection", "close");
             conn.setDoOutput(false);
             conn.getResponseCode();
         } catch (Exception ignored) {
@@ -671,10 +796,11 @@ public class PhoneKhatiShareServer {
         try {
             String base = peerUrl.trim();
             if (base.endsWith("/")) base = base.substring(0, base.length() - 1);
-            conn = (HttpURLConnection) new URL(base + "/files.json").openConnection();
-            conn.setConnectTimeout(2500);
-            conn.setReadTimeout(3500);
+            conn = openPeerConnection(base + "/files.json");
+            conn.setConnectTimeout(3500);
+            conn.setReadTimeout(5000);
             conn.setRequestMethod("GET");
+            conn.setRequestProperty("Connection", "close");
             if (conn.getResponseCode() == 200) {
                 String body = readStreamString(conn.getInputStream());
                 JSONObject parsed = new JSONObject(body);
@@ -725,7 +851,8 @@ public class PhoneKhatiShareServer {
                 }
                 toast("সফলভাবে " + queue.size() + "টি ফাইল পাঠানো হয়েছে!");
             } catch (Exception e) {
-                directError = "পাঠাতে সমস্যা হয়েছে — অন্য ফোনটি সংযুক্ত আছে কি দেখুন";
+                String detail = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                directError = "পাঠাতে সমস্যা: " + detail;
                 toast(directError);
             } finally {
                 activeTransfers.decrementAndGet();
@@ -753,19 +880,26 @@ public class PhoneKhatiShareServer {
         OutputStream os = null;
         try {
             fis = openEntryInputStream(entry);
-            if (fis == null) throw new Exception("Cannot open file");
+            if (fis == null) throw new Exception("ফাইল পড়া যায়নি");
             String endpoint = baseUrl + "/upload?name=" + URLEncoder.encode(entry.name, "UTF-8")
                 + "&from=" + URLEncoder.encode(deviceName, "UTF-8");
-            conn = (HttpURLConnection) new URL(endpoint).openConnection();
-            conn.setConnectTimeout(5000);
-            conn.setReadTimeout(60000);
+            conn = openPeerConnection(endpoint);
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(120000);
             conn.setRequestMethod("POST");
             conn.setDoOutput(true);
-            conn.setRequestProperty("Content-Type", entry.mime != null ? entry.mime : "application/octet-stream");
-            long size = entry.sizeBytes >= 0 ? entry.sizeBytes : resolveUriSize(entry.uri);
-            if (size >= 0) {
+            conn.setUseCaches(false);
+            conn.setRequestProperty("Connection", "close");
+            conn.setRequestProperty("Content-Type", entry.mime != null && !entry.mime.isEmpty() ? entry.mime : "application/octet-stream");
+
+            // Use fixed length ONLY for local File (exact known length); use chunked streaming for content:// URIs
+            // so stale/inaccurate OpenableColumns.SIZE never throws ProtocolException.
+            long size = -1;
+            if (entry.file != null && entry.file.exists() && entry.file.length() > 0) {
+                size = entry.file.length();
                 conn.setFixedLengthStreamingMode(size);
             } else {
+                size = entry.sizeBytes > 0 ? entry.sizeBytes : -1;
                 conn.setChunkedStreamingMode(65536);
             }
 
@@ -787,7 +921,7 @@ public class PhoneKhatiShareServer {
 
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) {
-                throw new Exception("HTTP " + code);
+                throw new Exception("রিসিভার সাড়া দেয়নি (HTTP " + code + ")");
             }
         } finally {
             try { if (os != null) os.close(); } catch (Exception ignored) {}
@@ -825,11 +959,12 @@ public class PhoneKhatiShareServer {
             Uri insertedUri = null;
             ContentResolver resolver = context.getContentResolver();
             try {
-                conn = (HttpURLConnection) new URL(base + "/download/" + fileId).openConnection();
-                conn.setConnectTimeout(5000);
-                conn.setReadTimeout(60000);
+                conn = openPeerConnection(base + "/download/" + fileId);
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(120000);
                 conn.setRequestMethod("GET");
-                if (conn.getResponseCode() != 200) throw new Exception("HTTP error");
+                conn.setRequestProperty("Connection", "close");
+                if (conn.getResponseCode() != 200) throw new Exception("HTTP " + conn.getResponseCode());
 
                 long expected = -1;
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -841,7 +976,7 @@ public class PhoneKhatiShareServer {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     pendingValues = new ContentValues();
                     pendingValues.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
-                    pendingValues.put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream");
+                    pendingValues.put(MediaStore.Downloads.MIME_TYPE, guessMimeFromName(safeName));
                     pendingValues.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/PhoneKhati");
                     pendingValues.put(MediaStore.Downloads.IS_PENDING, 1);
                     insertedUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, pendingValues);
@@ -1202,8 +1337,51 @@ public class PhoneKhatiShareServer {
     }
 
     private volatile ConnectivityManager.NetworkCallback hotspotJoinCallback = null;
+    private volatile Network joinedHotspotNetwork = null;
     private volatile boolean joiningHotspot = false;
     private volatile String joinStatus = "";
+
+    private void discoverAndHandshakeGateway(final Network network, final String ssidLabel) {
+        Thread t = new Thread(() -> {
+            for (int attempt = 0; attempt < 8; attempt++) {
+                if (joinedHotspotNetwork == null && attempt > 0) return;
+                List<String> gateways = getGatewayCandidates(network);
+                for (String gw : gateways) {
+                    for (int p : PROBE_PORTS) {
+                        if (probePeer(gw, p, "hotspot")) {
+                            String foundUrl = "http://" + gw + ":" + p;
+                            PeerEntry match = null;
+                            for (PeerEntry pe : peers.values()) {
+                                if (gw.equals(pe.ip) && pe.port == p) {
+                                    match = pe;
+                                    break;
+                                }
+                            }
+                            if (match != null) {
+                                lastPeerId = match.deviceId;
+                                lastPeerName = match.deviceName;
+                                lastPeerCode = match.code;
+                                lastPeerIp = match.ip;
+                                lastPeerUrl = match.getUrl();
+                                lastPeerAtMs = System.currentTimeMillis();
+                            }
+                            notifyPeerHandshake(foundUrl);
+                            joiningHotspot = false;
+                            joinStatus = "যুক্ত হয়েছে: " + (match != null ? match.deviceName : ssidLabel);
+                            toast("সরাসরি যুক্ত হয়েছে! এখন ফাইল পাঠাতে/নিতে পারেন");
+                            return;
+                        }
+                    }
+                }
+                try { Thread.sleep(750); } catch (InterruptedException ignored) { return; }
+            }
+            // Fallback full radar sweep if gateway used a custom port/IP
+            scanNearbyPeers();
+            joinStatus = "হটস্পটে যুক্ত — রাডারে প্রেরক খোঁজা হচ্ছে...";
+        }, "pk-gw-handshake");
+        t.setDaemon(true);
+        t.start();
+    }
 
     public boolean connectToHotspotWifi(final String ssid, final String password) {
         if (ssid == null || ssid.trim().isEmpty()) return false;
@@ -1237,20 +1415,20 @@ public class PhoneKhatiShareServer {
                         @Override
                         public void onAvailable(Network network) {
                             super.onAvailable(network);
+                            joinedHotspotNetwork = network;
                             try {
                                 cm.bindProcessToNetwork(network);
                             } catch (Exception ignored) {}
                             joiningHotspot = false;
-                            joinStatus = "যুক্ত হয়েছে: " + cleanSsid;
-                            toast("হটস্পটে যুক্ত হয়েছে! প্রেরক খোঁজা হচ্ছে...");
+                            joinStatus = "হটস্পটে যুক্ত — প্রেরকের সাথে সংযোগ হচ্ছে...";
                             start();
-                            mainHandler.postDelayed(() -> scanNearbyPeers(), 600);
-                            mainHandler.postDelayed(() -> scanNearbyPeers(), 2200);
+                            discoverAndHandshakeGateway(network, cleanSsid);
                         }
 
                         @Override
                         public void onUnavailable() {
                             super.onUnavailable();
+                            joinedHotspotNetwork = null;
                             joiningHotspot = false;
                             joinStatus = "হটস্পটে যুক্ত হওয়া যায়নি — আবার চেষ্টা করুন";
                             toast(joinStatus);
@@ -1259,6 +1437,9 @@ public class PhoneKhatiShareServer {
                         @Override
                         public void onLost(Network network) {
                             super.onLost(network);
+                            if (joinedHotspotNetwork != null && joinedHotspotNetwork.equals(network)) {
+                                joinedHotspotNetwork = null;
+                            }
                             try {
                                 cm.bindProcessToNetwork(null);
                             } catch (Exception ignored) {}
@@ -1296,10 +1477,10 @@ public class PhoneKhatiShareServer {
                         @SuppressWarnings("deprecation")
                         boolean ok = wm.enableNetwork(netId, true);
                         joiningHotspot = false;
-                        joinStatus = ok ? ("যুক্ত হয়েছে: " + cleanSsid) : "হটস্পটে যুক্ত হওয়া যায়নি";
+                        joinStatus = ok ? ("হটস্পটে যুক্ত — প্রেরক খোঁজা হচ্ছে...") : "হটস্পটে যুক্ত হওয়া যায়নি";
                         if (ok) {
                             start();
-                            mainHandler.postDelayed(() -> scanNearbyPeers(), 1800);
+                            mainHandler.postDelayed(() -> discoverAndHandshakeGateway(null, cleanSsid), 1400);
                         }
                     } else {
                         joiningHotspot = false;
@@ -1318,6 +1499,7 @@ public class PhoneKhatiShareServer {
     public void disconnectJoinedHotspot() {
         joiningHotspot = false;
         joinStatus = "";
+        joinedHotspotNetwork = null;
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
@@ -1509,9 +1691,19 @@ public class PhoneKhatiShareServer {
         return buf.toString("UTF-8");
     }
 
+    private String safeUrlDecode(String raw) {
+        if (raw == null) return "";
+        try {
+            return URLDecoder.decode(raw, "UTF-8");
+        } catch (Exception ignored) {
+            return raw;
+        }
+    }
+
     private void handleClient(Socket socket) {
         try {
-            socket.setSoTimeout(30000);
+            socket.setTcpNoDelay(true);
+            socket.setSoTimeout(120000);
             BufferedInputStream in = new BufferedInputStream(socket.getInputStream(), 65536);
             BufferedOutputStream out = new BufferedOutputStream(socket.getOutputStream(), 65536);
 
@@ -1525,6 +1717,7 @@ public class PhoneKhatiShareServer {
 
             long contentLength = -1;
             boolean isChunked = false;
+            boolean expectContinue = false;
             String line;
             while ((line = readLineAscii(in)) != null && !line.isEmpty()) {
                 String lower = line.toLowerCase(Locale.ROOT);
@@ -1534,7 +1727,14 @@ public class PhoneKhatiShareServer {
                     } catch (Exception ignored) {}
                 } else if (lower.startsWith("transfer-encoding:") && lower.contains("chunked")) {
                     isChunked = true;
+                } else if (lower.startsWith("expect:") && lower.contains("100-continue")) {
+                    expectContinue = true;
                 }
+            }
+
+            if (expectContinue) {
+                out.write("HTTP/1.1 100 Continue\r\n\r\n".getBytes(StandardCharsets.UTF_8));
+                out.flush();
             }
 
             String path = fullPath;
@@ -1558,9 +1758,9 @@ public class PhoneKhatiShareServer {
                 String fromId = "";
                 int fromPort = 8787;
                 for (String kv : query.split("&")) {
-                    if (kv.startsWith("from=")) fromName = URLDecoder.decode(kv.substring(5), "UTF-8");
-                    else if (kv.startsWith("code=")) fromCode = URLDecoder.decode(kv.substring(5), "UTF-8");
-                    else if (kv.startsWith("id=")) fromId = URLDecoder.decode(kv.substring(3), "UTF-8");
+                    if (kv.startsWith("from=")) fromName = safeUrlDecode(kv.substring(5));
+                    else if (kv.startsWith("code=")) fromCode = safeUrlDecode(kv.substring(5));
+                    else if (kv.startsWith("id=")) fromId = safeUrlDecode(kv.substring(3));
                     else if (kv.startsWith("port=")) {
                         try { fromPort = Integer.parseInt(kv.substring(5)); } catch (Exception ignored) {}
                     }
@@ -1587,9 +1787,9 @@ public class PhoneKhatiShareServer {
                 String from = "";
                 for (String kv : query.split("&")) {
                     if (kv.startsWith("name=")) {
-                        rawName = URLDecoder.decode(kv.substring(5), "UTF-8");
+                        rawName = safeUrlDecode(kv.substring(5));
                     } else if (kv.startsWith("from=")) {
-                        from = URLDecoder.decode(kv.substring(5), "UTF-8");
+                        from = safeUrlDecode(kv.substring(5));
                     }
                 }
                 receiveUploadedFile(in, out, rawName, from, contentLength, isChunked);
@@ -1707,7 +1907,7 @@ public class PhoneKhatiShareServer {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 pendingValues = new ContentValues();
                 pendingValues.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
-                pendingValues.put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream");
+                pendingValues.put(MediaStore.Downloads.MIME_TYPE, guessMimeFromName(safeName));
                 pendingValues.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/PhoneKhati");
                 pendingValues.put(MediaStore.Downloads.IS_PENDING, 1);
                 insertedUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, pendingValues);
@@ -1757,7 +1957,14 @@ public class PhoneKhatiShareServer {
             toast(prefix + "ফাইল রিসিভ হয়েছে: Downloads/PhoneKhati/" + safeName);
             sendJson(out, "{\"ok\":true,\"name\":" + JSONObject.quote(safeName) + ",\"bytes\":" + total + "}");
         } catch (Exception e) {
-            sendJson(out, "{\"ok\":false}");
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && insertedUri != null) {
+                try { resolver.delete(insertedUri, null, null); } catch (Exception ignored) {}
+            }
+            String err = "{\"ok\":false,\"error\":" + JSONObject.quote(e.getMessage() != null ? e.getMessage() : "write error") + "}";
+            String headers = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: " + err.getBytes(StandardCharsets.UTF_8).length + "\r\nConnection: close\r\n\r\n";
+            out.write(headers.getBytes(StandardCharsets.UTF_8));
+            out.write(err.getBytes(StandardCharsets.UTF_8));
+            out.flush();
         } finally {
             activeTransfers.decrementAndGet();
             try { if (dest != null) dest.close(); } catch (Exception ignored) {}
