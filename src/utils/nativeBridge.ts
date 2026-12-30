@@ -139,11 +139,41 @@ export interface ShareReceivedFile {
   savedAt: string;
 }
 
+export interface SharePeer {
+  deviceId: string;
+  deviceName: string;
+  model: string;
+  code: string;
+  ip: string;
+  port: number;
+  url: string;
+  sharedCount: number;
+  lastSeenMs: number;
+  source: string;
+}
+
+export interface ShareDirectTransfer {
+  active: boolean;
+  direction: '' | 'send' | 'receive';
+  label: string;
+  doneFiles: number;
+  totalFiles: number;
+  progressPct: number;
+  error: string;
+}
+
 export interface ShareServerStatus {
   running: boolean;
   port: number;
   primaryUrl: string;
   urls: string[];
+  deviceId?: string;
+  deviceName?: string;
+  model?: string;
+  radarCode?: string;
+  scanningRadar?: boolean;
+  peers?: SharePeer[];
+  transfer?: ShareDirectTransfer;
   sharedFiles: ShareSharedFile[];
   receivedFiles: ShareReceivedFile[];
   bytesSent: number;
@@ -169,6 +199,12 @@ interface PhoneKhatiNativeGlobal {
   openShareFilePicker?: () => boolean;
   removeSharedFile?: (id: number) => void;
   clearSharedFiles?: () => void;
+  scanShareRadar?: () => void;
+  setShareDeviceName?: (name: string) => void;
+  connectSharePeer?: (ipOrUrl: string) => string;
+  fetchPeerFiles?: (peerUrl: string) => string;
+  sendFilesToPeer?: (peerUrl: string) => boolean;
+  pullFileFromPeer?: (peerUrl: string, fileId: number, fileName: string) => boolean;
   speak?: (text: string) => void;
   stopSpeak?: () => void;
   savePngReport?: (dataUrl: string, fileName: string) => boolean;
@@ -457,4 +493,90 @@ export function clearNativeSharedFiles(): void {
       // ignore
     }
   }
+}
+
+export function triggerNativeRadarScan(): boolean {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.scanShareRadar === 'function') {
+    try {
+      window.PhoneKhatiNative.scanShareRadar();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function setNativeShareDeviceName(name: string): void {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.setShareDeviceName === 'function') {
+    try {
+      window.PhoneKhatiNative.setShareDeviceName(name);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function connectNativeSharePeer(ipOrUrl: string): { ok: boolean; url?: string; error?: string } {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.connectSharePeer === 'function') {
+    try {
+      const raw = window.PhoneKhatiNative.connectSharePeer(ipOrUrl);
+      if (!raw) return { ok: false };
+      return JSON.parse(raw) as { ok: boolean; url?: string; error?: string };
+    } catch {
+      return { ok: false };
+    }
+  }
+  return { ok: false, error: 'Android APK প্রয়োজন' };
+}
+
+export function fetchNativePeerFiles(peerUrl: string): {
+  ok: boolean;
+  deviceName?: string;
+  radarCode?: string;
+  sharedFiles: ShareSharedFile[];
+} {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.fetchPeerFiles === 'function') {
+    try {
+      const raw = window.PhoneKhatiNative.fetchPeerFiles(peerUrl);
+      if (!raw) return { ok: false, sharedFiles: [] };
+      const parsed = JSON.parse(raw) as {
+        ok?: boolean;
+        deviceName?: string;
+        radarCode?: string;
+        sharedFiles?: ShareSharedFile[];
+      };
+      return {
+        ok: Boolean(parsed.ok),
+        deviceName: parsed.deviceName,
+        radarCode: parsed.radarCode,
+        sharedFiles: Array.isArray(parsed.sharedFiles) ? parsed.sharedFiles : [],
+      };
+    } catch {
+      return { ok: false, sharedFiles: [] };
+    }
+  }
+  return { ok: false, sharedFiles: [] };
+}
+
+export function sendNativeFilesToPeer(peerUrl: string): boolean {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.sendFilesToPeer === 'function') {
+    try {
+      return Boolean(window.PhoneKhatiNative.sendFilesToPeer(peerUrl));
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function pullNativeFileFromPeer(peerUrl: string, fileId: number, fileName: string): boolean {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.pullFileFromPeer === 'function') {
+    try {
+      return Boolean(window.PhoneKhatiNative.pullFileFromPeer(peerUrl, fileId, fileName));
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }

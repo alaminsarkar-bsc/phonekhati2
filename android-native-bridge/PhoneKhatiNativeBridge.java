@@ -1293,4 +1293,34 @@ public class PhoneKhatiNativeBridge implements TextToSpeech.OnInitListener {
     public void clearSharedFiles() {
         if (shareServer != null) shareServer.clearSharedFiles();
     }
+
+    @JavascriptInterface
+    public void scanShareRadar() {
+        if (shareServer != null) shareServer.scanNearbyPeers();
+    }
+
+    @JavascriptInterface
+    public void setShareDeviceName(String name) {
+        if (shareServer != null) shareServer.setDeviceName(name);
+    }
+
+    @JavascriptInterface
+    public String connectSharePeer(String ipOrUrl) {
+        return shareServer != null ? shareServer.connectPeerByInput(ipOrUrl) : "{\"ok\":false}";
+    }
+
+    @JavascriptInterface
+    public String fetchPeerFiles(String peerUrl) {
+        return shareServer != null ? shareServer.fetchPeerFilesJson(peerUrl) : "{\"ok\":false,\"sharedFiles\":[]}";
+    }
+
+    @JavascriptInterface
+    public boolean sendFilesToPeer(String peerUrl) {
+        return shareServer != null && shareServer.sendSharedFilesToPeer(peerUrl);
+    }
+
+    @JavascriptInterface
+    public boolean pullFileFromPeer(String peerUrl, int fileId, String fileName) {
+        return shareServer != null && shareServer.pullFileFromPeer(peerUrl, fileId, fileName);
+    }
 }

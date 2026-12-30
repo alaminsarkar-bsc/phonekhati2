@@ -3,8 +3,11 @@ package com.phonekhati.app;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.SharedPreferences;
+import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.net.Uri;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
@@ -21,11 +24,17 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.HttpURLConnection;
 import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.InterfaceAddress;
 import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.URL;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -35,20 +44,34 @@ import java.util.Date;
 import java.util.Enumeration;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Random;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Ad-free, offline LAN HTTP/1.1 file sharing server for PhoneKhati (SHAREit alternative).
- * - Streams large videos, APKs, photos, and docs directly from Android ContentResolver URIs (64KB chunks, zero RAM bloat).
- * - Serves a clean Bengali mobile web portal so ANY phone can scan the QR code and send/receive files even without the app.
- * - Saves incoming uploaded files directly into Downloads/PhoneKhati/.
- * - Pure Java standard library (zero extra Gradle dependencies).
+ * Ad-free, dual-protocol offline LAN file sharing server for PhoneKhati (SHAREit alternative).
+ * Protocol 1: PhoneKhati-to-PhoneKhati Radar Discovery (UDP Broadcast 8788 + active /24 HTTP probe)
+ *             with direct native streaming push & pull between apps.
+ * Protocol 2: Universal QR Code & Copy-Link Browser Portal (works on ANY phone/PC without the app).
+ * Pure Java standard library (zero extra Gradle dependencies).
  */
 public class PhoneKhatiShareServer {
+    private static final int DISCOVERY_PORT = 8788;
+    private static final int[] HTTP_CANDIDATE_PORTS = new int[]{8787, 8789, 8790, 8791, 0};
+    private static final int[] PROBE_PORTS = new int[]{8787, 8789, 8790};
+    private static final long PEER_TTL_MS = 14000L;
+    private static final String PREFS_NAME = "pk_share_prefs";
+    private static final String KEY_DEVICE_ID = "device_id";
+    private static final String KEY_DEVICE_NAME = "device_name";
+    private static final String KEY_RADAR_CODE = "radar_code";
+
     public static class SharedEntry {
         public final int id;
         public final Uri uri;
@@ -77,23 +100,124 @@ public class PhoneKhatiShareServer {
         }
     }
 
+    public static class PeerEntry {
+        public final String deviceId;
+        public volatile String deviceName;
+        public volatile String model;
+        public volatile String code;
+        public volatile String ip;
+        public volatile int port;
+        public volatile int sharedCount;
+        public volatile long lastSeenMs;
+        public volatile String source;
+
+        public PeerEntry(
+            String deviceId,
+            String deviceName,
+            String model,
+            String code,
+            String ip,
+            int port,
+            int sharedCount,
+            long lastSeenMs,
+            String source
+        ) {
+            this.deviceId = deviceId;
+            this.deviceName = deviceName;
+            this.model = model;
+            this.code = code;
+            this.ip = ip;
+            this.port = port;
+            this.sharedCount = sharedCount;
+            this.lastSeenMs = lastSeenMs;
+            this.source = source;
+        }
+
+        public String getUrl() {
+            return "http://" + ip + ":" + port;
+        }
+    }
+
     private final Context context;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final CopyOnWriteArrayList<SharedEntry> sharedFiles = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<ReceivedEntry> receivedFiles = new CopyOnWriteArrayList<>();
+    private final ConcurrentHashMap<String, PeerEntry> peers = new ConcurrentHashMap<>();
     private final AtomicInteger idGen = new AtomicInteger(1);
     private final AtomicLong bytesSent = new AtomicLong(0);
     private final AtomicLong bytesReceived = new AtomicLong(0);
     private final AtomicInteger activeTransfers = new AtomicInteger(0);
+    private final AtomicBoolean scanningRadar = new AtomicBoolean(false);
+
+    // Direct app-to-app transfer progress
+    private final AtomicBoolean directActive = new AtomicBoolean(false);
+    private volatile String directDirection = "";
+    private volatile String directLabel = "";
+    private volatile int directDoneFiles = 0;
+    private volatile int directTotalFiles = 0;
+    private volatile int directProgressPct = 0;
+    private volatile String directError = "";
+
+    private final String deviceId;
+    private volatile String deviceName;
+    private final String deviceModel;
+    private final String radarCode;
 
     private volatile boolean running = false;
     private volatile int port = 0;
     private ServerSocket serverSocket;
+    private DatagramSocket discoverySocket;
+    private WifiManager.MulticastLock multicastLock;
     private ExecutorService pool;
     private Thread acceptThread;
+    private Thread beaconThread;
+    private Thread listenThread;
 
     public PhoneKhatiShareServer(Context context) {
         this.context = context;
+        this.deviceModel = cleanModelName();
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String savedId = prefs.getString(KEY_DEVICE_ID, null);
+        String savedCode = prefs.getString(KEY_RADAR_CODE, null);
+        String savedName = prefs.getString(KEY_DEVICE_NAME, null);
+        Random rng = new Random();
+        if (savedId == null || savedId.trim().isEmpty()) {
+            savedId = String.format(Locale.US, "%06x", rng.nextInt(0xFFFFFF));
+            prefs.edit().putString(KEY_DEVICE_ID, savedId).apply();
+        }
+        if (savedCode == null || savedCode.trim().isEmpty()) {
+            savedCode = String.format(Locale.US, "%04d", 1000 + rng.nextInt(9000));
+            prefs.edit().putString(KEY_RADAR_CODE, savedCode).apply();
+        }
+        if (savedName == null || savedName.trim().isEmpty()) {
+            savedName = this.deviceModel;
+        }
+        this.deviceId = savedId;
+        this.radarCode = savedCode;
+        this.deviceName = savedName;
+    }
+
+    private String cleanModelName() {
+        String brand = Build.BRAND != null ? Build.BRAND.trim() : "";
+        String model = Build.MODEL != null ? Build.MODEL.trim() : "Android";
+        if (brand.isEmpty()) return model;
+        String capBrand = brand.substring(0, 1).toUpperCase(Locale.US) + brand.substring(1);
+        if (model.toLowerCase(Locale.US).startsWith(brand.toLowerCase(Locale.US))) {
+            return model;
+        }
+        return capBrand + " " + model;
+    }
+
+    public void setDeviceName(String nextName) {
+        if (nextName == null) return;
+        String trimmed = nextName.trim();
+        if (trimmed.isEmpty()) return;
+        if (trimmed.length() > 28) trimmed = trimmed.substring(0, 28);
+        this.deviceName = trimmed;
+        try {
+            SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            prefs.edit().putString(KEY_DEVICE_NAME, trimmed).apply();
+        } catch (Exception ignored) {}
     }
 
     private void toast(final String msg) {
@@ -102,9 +226,8 @@ public class PhoneKhatiShareServer {
 
     public synchronized boolean start() {
         if (running) return true;
-        int[] candidates = new int[]{8787, 8788, 8789, 8790, 0};
         ServerSocket ss = null;
-        for (int p : candidates) {
+        for (int p : HTTP_CANDIDATE_PORTS) {
             try {
                 ss = new ServerSocket(p);
                 break;
@@ -117,6 +240,58 @@ public class PhoneKhatiShareServer {
         this.running = true;
         this.pool = Executors.newCachedThreadPool();
 
+        acquireMulticastLock();
+        startAcceptLoop();
+        startRadarThreads();
+        // Trigger one immediate active subnet sweep in case UDP broadcast is blocked on hotspot/router
+        scanNearbyPeers();
+        return true;
+    }
+
+    public synchronized void stop() {
+        running = false;
+        scanningRadar.set(false);
+        try {
+            if (serverSocket != null) serverSocket.close();
+        } catch (Exception ignored) {}
+        serverSocket = null;
+        port = 0;
+
+        try {
+            if (discoverySocket != null) discoverySocket.close();
+        } catch (Exception ignored) {}
+        discoverySocket = null;
+
+        releaseMulticastLock();
+        peers.clear();
+
+        if (pool != null) {
+            pool.shutdownNow();
+            pool = null;
+        }
+    }
+
+    private void acquireMulticastLock() {
+        try {
+            WifiManager wm = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) {
+                multicastLock = wm.createMulticastLock("PhoneKhatiRadar");
+                multicastLock.setReferenceCounted(false);
+                multicastLock.acquire();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void releaseMulticastLock() {
+        try {
+            if (multicastLock != null && multicastLock.isHeld()) {
+                multicastLock.release();
+            }
+        } catch (Exception ignored) {}
+        multicastLock = null;
+    }
+
+    private void startAcceptLoop() {
         acceptThread = new Thread(() -> {
             while (running && serverSocket != null && !serverSocket.isClosed()) {
                 try {
@@ -133,20 +308,537 @@ public class PhoneKhatiShareServer {
         }, "pk-share-accept");
         acceptThread.setDaemon(true);
         acceptThread.start();
+    }
+
+    private void startRadarThreads() {
+        // Listener on UDP 8788
+        listenThread = new Thread(() -> {
+            DatagramSocket ds = null;
+            try {
+                ds = new DatagramSocket(null);
+                ds.setReuseAddress(true);
+                ds.setBroadcast(true);
+                ds.bind(new InetSocketAddress(DISCOVERY_PORT));
+                discoverySocket = ds;
+                byte[] buf = new byte[2048];
+                while (running && !ds.isClosed()) {
+                    try {
+                        DatagramPacket pkt = new DatagramPacket(buf, buf.length);
+                        ds.receive(pkt);
+                        String raw = new String(pkt.getData(), 0, pkt.getLength(), StandardCharsets.UTF_8);
+                        String senderIp = pkt.getAddress() != null ? pkt.getAddress().getHostAddress() : "";
+                        handleBeaconPayload(raw, senderIp, "udp");
+                    } catch (Exception ignored) {
+                        if (!running) break;
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                try { if (ds != null) ds.close(); } catch (Exception ignored) {}
+            }
+        }, "pk-radar-listen");
+        listenThread.setDaemon(true);
+        listenThread.start();
+
+        // Broadcaster sending JSON beacon every 1.8 seconds
+        beaconThread = new Thread(() -> {
+            DatagramSocket sender = null;
+            try {
+                sender = new DatagramSocket();
+                sender.setBroadcast(true);
+                while (running) {
+                    try {
+                        pruneStalePeers();
+                        byte[] payload = buildIdentityJson().getBytes(StandardCharsets.UTF_8);
+                        List<InetAddress> targets = getBroadcastAddresses();
+                        for (InetAddress target : targets) {
+                            try {
+                                DatagramPacket pkt = new DatagramPacket(payload, payload.length, target, DISCOVERY_PORT);
+                                sender.send(pkt);
+                            } catch (Exception ignored) {}
+                        }
+                    } catch (Exception ignored) {}
+                    try { Thread.sleep(1800); } catch (InterruptedException ignored) { break; }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                try { if (sender != null) sender.close(); } catch (Exception ignored) {}
+            }
+        }, "pk-radar-beacon");
+        beaconThread.setDaemon(true);
+        beaconThread.start();
+    }
+
+    private List<InetAddress> getBroadcastAddresses() {
+        List<InetAddress> out = new ArrayList<>();
+        try {
+            out.add(InetAddress.getByName("255.255.255.255"));
+        } catch (Exception ignored) {}
+        try {
+            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                NetworkInterface nif = ifaces.nextElement();
+                if (!nif.isUp() || nif.isLoopback()) continue;
+                for (InterfaceAddress ia : nif.getInterfaceAddresses()) {
+                    InetAddress bcast = ia.getBroadcast();
+                    if (bcast instanceof Inet4Address && !out.contains(bcast)) {
+                        out.add(bcast);
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    private List<String> getLocalIpv4s() {
+        List<String> ips = new ArrayList<>();
+        try {
+            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                NetworkInterface nif = ifaces.nextElement();
+                if (!nif.isUp() || nif.isLoopback()) continue;
+                Enumeration<InetAddress> addrs = nif.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    InetAddress addr = addrs.nextElement();
+                    if (addr instanceof Inet4Address && !addr.isLoopbackAddress()) {
+                        String ip = addr.getHostAddress();
+                        if (ip != null && !ip.startsWith("127.")) {
+                            if (ip.startsWith("192.168.")) ips.add(0, ip);
+                            else ips.add(ip);
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return ips;
+    }
+
+    private void handleBeaconPayload(String raw, String senderIp, String source) {
+        if (raw == null || senderIp == null || senderIp.isEmpty()) return;
+        try {
+            JSONObject obj = new JSONObject(raw);
+            if (!"PhoneKhati".equals(obj.optString("app", ""))) return;
+            String pid = obj.optString("deviceId", "");
+            if (pid.isEmpty() || pid.equals(deviceId)) return;
+            int pPort = obj.optInt("port", 8787);
+            if (pPort <= 0) return;
+            String pName = obj.optString("deviceName", "PhoneKhati Device");
+            String pModel = obj.optString("model", "");
+            String pCode = obj.optString("code", "0000");
+            int sharedCount = obj.optInt("sharedCount", 0);
+
+            long now = System.currentTimeMillis();
+            PeerEntry existing = peers.get(pid);
+            if (existing != null) {
+                existing.deviceName = pName;
+                existing.model = pModel;
+                existing.code = pCode;
+                existing.ip = senderIp;
+                existing.port = pPort;
+                existing.sharedCount = sharedCount;
+                existing.lastSeenMs = now;
+                existing.source = source;
+            } else {
+                peers.put(pid, new PeerEntry(pid, pName, pModel, pCode, senderIp, pPort, sharedCount, now, source));
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void pruneStalePeers() {
+        long now = System.currentTimeMillis();
+        for (Map.Entry<String, PeerEntry> entry : peers.entrySet()) {
+            PeerEntry p = entry.getValue();
+            // Keep HTTP/manual peers slightly longer (35s)
+            long ttl = "udp".equals(p.source) ? PEER_TTL_MS : 35000L;
+            if (now - p.lastSeenMs > ttl) {
+                peers.remove(entry.getKey());
+            }
+        }
+    }
+
+    public void scanNearbyPeers() {
+        if (!running) {
+            start();
+            return;
+        }
+        if (!scanningRadar.compareAndSet(false, true)) return;
+
+        Thread t = new Thread(() -> {
+            ExecutorService scanner = null;
+            try {
+                List<String> localIps = getLocalIpv4s();
+                // Also fire an immediate burst of UDP beacons
+                try (DatagramSocket burst = new DatagramSocket()) {
+                    burst.setBroadcast(true);
+                    byte[] payload = buildIdentityJson().getBytes(StandardCharsets.UTF_8);
+                    for (InetAddress bcast : getBroadcastAddresses()) {
+                        try {
+                            burst.send(new DatagramPacket(payload, payload.length, bcast, DISCOVERY_PORT));
+                        } catch (Exception ignored) {}
+                    }
+                } catch (Exception ignored) {}
+
+                if (localIps.isEmpty()) return;
+                scanner = Executors.newFixedThreadPool(24);
+                // Scan up to 2 unique /24 subnets (covers hotspot + Wi-Fi cleanly)
+                List<String> prefixes = new ArrayList<>();
+                for (String ip : localIps) {
+                    int lastDot = ip.lastIndexOf('.');
+                    if (lastDot > 0) {
+                        String pref = ip.substring(0, lastDot + 1);
+                        if (!prefixes.contains(pref) && prefixes.size() < 2) {
+                            prefixes.add(pref);
+                        }
+                    }
+                }
+                for (String prefix : prefixes) {
+                    for (int host = 1; host <= 254; host++) {
+                        final String candidateIp = prefix + host;
+                        if (localIps.contains(candidateIp)) continue;
+                        scanner.submit(() -> {
+                            for (int p : PROBE_PORTS) {
+                                if (!running) return;
+                                if (probePeer(candidateIp, p, "radar")) return;
+                            }
+                        });
+                    }
+                }
+                scanner.shutdown();
+                scanner.awaitTermination(5, TimeUnit.SECONDS);
+            } catch (Exception ignored) {
+            } finally {
+                if (scanner != null) scanner.shutdownNow();
+                scanningRadar.set(false);
+            }
+        }, "pk-radar-sweep");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private boolean probePeer(String ip, int targetPort, String source) {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL("http://" + ip + ":" + targetPort + "/pk-discover");
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(260);
+            conn.setReadTimeout(360);
+            conn.setRequestMethod("GET");
+            if (conn.getResponseCode() == 200) {
+                String body = readStreamString(conn.getInputStream());
+                if (body.contains("\"PhoneKhati\"")) {
+                    handleBeaconPayload(body, ip, source);
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        return false;
+    }
+
+    public String connectPeerByInput(String rawInput) {
+        if (rawInput == null) return "{\"ok\":false,\"error\":\"IP খালি\"}";
+        String cleaned = rawInput.trim()
+            .replace("http://", "")
+            .replace("https://", "");
+        int slash = cleaned.indexOf('/');
+        if (slash >= 0) cleaned = cleaned.substring(0, slash);
+
+        String targetIp = cleaned;
+        int targetPort = 8787;
+        int colon = cleaned.indexOf(':');
+        if (colon > 0) {
+            targetIp = cleaned.substring(0, colon).trim();
+            try {
+                targetPort = Integer.parseInt(cleaned.substring(colon + 1).trim());
+            } catch (Exception ignored) {
+                targetPort = 8787;
+            }
+        }
+
+        if (targetIp.isEmpty()) {
+            return "{\"ok\":false,\"error\":\"সঠিক IP ঠিকানা দিন\"}";
+        }
+        boolean found = probePeer(targetIp, targetPort, "manual");
+        if (!found && colon <= 0) {
+            for (int p : PROBE_PORTS) {
+                if (p == targetPort) continue;
+                if (probePeer(targetIp, p, "manual")) {
+                    targetPort = p;
+                    found = true;
+                    break;
+                }
+            }
+        }
+
+        try {
+            JSONObject out = new JSONObject();
+            out.put("ok", found);
+            out.put("url", "http://" + targetIp + ":" + targetPort);
+            if (!found) {
+                out.put("error", "এই ঠিকানায় PhoneKhati শেয়ার চালু পাওয়া যায়নি");
+            } else {
+                notifyPeerHandshake("http://" + targetIp + ":" + targetPort);
+            }
+            return out.toString();
+        } catch (Exception e) {
+            return "{\"ok\":false}";
+        }
+    }
+
+    private void notifyPeerHandshake(String peerUrl) {
+        HttpURLConnection conn = null;
+        try {
+            List<String> urls = getLocalUrls();
+            String myUrl = urls.isEmpty() ? "" : urls.get(0);
+            String q = "/pk-connect?from=" + URLEncoder.encode(deviceName, "UTF-8")
+                + "&code=" + URLEncoder.encode(radarCode, "UTF-8")
+                + "&id=" + URLEncoder.encode(deviceId, "UTF-8")
+                + "&port=" + port
+                + "&url=" + URLEncoder.encode(myUrl, "UTF-8");
+            conn = (HttpURLConnection) new URL(peerUrl + q).openConnection();
+            conn.setConnectTimeout(1500);
+            conn.setReadTimeout(1500);
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(false);
+            conn.getResponseCode();
+        } catch (Exception ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    public String fetchPeerFilesJson(String peerUrl) {
+        if (peerUrl == null || peerUrl.trim().isEmpty()) return "{\"ok\":false,\"sharedFiles\":[]}";
+        HttpURLConnection conn = null;
+        try {
+            String base = peerUrl.trim();
+            if (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+            conn = (HttpURLConnection) new URL(base + "/files.json").openConnection();
+            conn.setConnectTimeout(2500);
+            conn.setReadTimeout(3500);
+            conn.setRequestMethod("GET");
+            if (conn.getResponseCode() == 200) {
+                String body = readStreamString(conn.getInputStream());
+                JSONObject parsed = new JSONObject(body);
+                parsed.put("ok", true);
+                return parsed.toString();
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        return "{\"ok\":false,\"sharedFiles\":[]}";
+    }
+
+    public boolean sendSharedFilesToPeer(final String peerUrl) {
+        if (peerUrl == null || peerUrl.trim().isEmpty()) return false;
+        final List<SharedEntry> queue = new ArrayList<>(sharedFiles);
+        if (queue.isEmpty()) {
+            toast("আগে পাঠানোর ফাইল যোগ করুন");
+            return false;
+        }
+        if (!directActive.compareAndSet(false, true)) {
+            toast("আরেকটি ট্রান্সফার চলছে, একটু অপেক্ষা করুন");
+            return false;
+        }
+
+        final String base = peerUrl.trim().endsWith("/")
+            ? peerUrl.trim().substring(0, peerUrl.trim().length() - 1)
+            : peerUrl.trim();
+
+        directDirection = "send";
+        directTotalFiles = queue.size();
+        directDoneFiles = 0;
+        directProgressPct = 0;
+        directError = "";
+        directLabel = "সংযোগ স্থাপন করা হচ্ছে...";
+
+        Thread t = new Thread(() -> {
+            activeTransfers.incrementAndGet();
+            try {
+                notifyPeerHandshake(base);
+                for (int i = 0; i < queue.size(); i++) {
+                    SharedEntry entry = queue.get(i);
+                    directLabel = entry.name;
+                    directProgressPct = 0;
+                    streamSingleFileToPeer(base, entry);
+                    directDoneFiles = i + 1;
+                    directProgressPct = 100;
+                }
+                toast("সফলভাবে " + queue.size() + "টি ফাইল পাঠানো হয়েছে!");
+            } catch (Exception e) {
+                directError = "পাঠাতে সমস্যা হয়েছে — অন্য ফোনটি সংযুক্ত আছে কি দেখুন";
+                toast(directError);
+            } finally {
+                activeTransfers.decrementAndGet();
+                directActive.set(false);
+            }
+        }, "pk-direct-send");
+        t.setDaemon(true);
+        t.start();
         return true;
     }
 
-    public synchronized void stop() {
-        running = false;
+    private void streamSingleFileToPeer(String baseUrl, SharedEntry entry) throws Exception {
+        InputStream fis = null;
+        HttpURLConnection conn = null;
+        OutputStream os = null;
         try {
-            if (serverSocket != null) serverSocket.close();
-        } catch (Exception ignored) {}
-        serverSocket = null;
-        port = 0;
-        if (pool != null) {
-            pool.shutdownNow();
-            pool = null;
+            fis = context.getContentResolver().openInputStream(entry.uri);
+            if (fis == null) throw new Exception("Cannot open file");
+            String endpoint = baseUrl + "/upload?name=" + URLEncoder.encode(entry.name, "UTF-8")
+                + "&from=" + URLEncoder.encode(deviceName, "UTF-8");
+            conn = (HttpURLConnection) new URL(endpoint).openConnection();
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(60000);
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", entry.mime != null ? entry.mime : "application/octet-stream");
+            long size = entry.sizeBytes >= 0 ? entry.sizeBytes : resolveUriSize(entry.uri);
+            if (size >= 0) {
+                conn.setFixedLengthStreamingMode(size);
+            } else {
+                conn.setChunkedStreamingMode(65536);
+            }
+
+            os = new BufferedOutputStream(conn.getOutputStream(), 65536);
+            byte[] buf = new byte[65536];
+            int n;
+            long sent = 0;
+            while ((n = fis.read(buf)) != -1) {
+                os.write(buf, 0, n);
+                sent += n;
+                bytesSent.addAndGet(n);
+                if (size > 0) {
+                    directProgressPct = (int) Math.min(99, (sent * 100L) / size);
+                }
+            }
+            os.flush();
+            os.close();
+            os = null;
+
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) {
+                throw new Exception("HTTP " + code);
+            }
+        } finally {
+            try { if (os != null) os.close(); } catch (Exception ignored) {}
+            try { if (fis != null) fis.close(); } catch (Exception ignored) {}
+            if (conn != null) conn.disconnect();
         }
+    }
+
+    public boolean pullFileFromPeer(final String peerUrl, final int fileId, final String fileName) {
+        if (peerUrl == null || peerUrl.trim().isEmpty()) return false;
+        if (!directActive.compareAndSet(false, true)) {
+            toast("আরেকটি ট্রান্সফার চলছে, একটু অপেক্ষা করুন");
+            return false;
+        }
+        final String base = peerUrl.trim().endsWith("/")
+            ? peerUrl.trim().substring(0, peerUrl.trim().length() - 1)
+            : peerUrl.trim();
+        final String safeName = (fileName != null && !fileName.trim().isEmpty())
+            ? fileName.replaceAll("[/\\\\:*?\"<>|]", "_").trim()
+            : ("PhoneKhati_" + System.currentTimeMillis());
+
+        directDirection = "receive";
+        directTotalFiles = 1;
+        directDoneFiles = 0;
+        directProgressPct = 0;
+        directError = "";
+        directLabel = safeName;
+
+        Thread t = new Thread(() -> {
+            activeTransfers.incrementAndGet();
+            HttpURLConnection conn = null;
+            InputStream in = null;
+            OutputStream dest = null;
+            ContentValues pendingValues = null;
+            Uri insertedUri = null;
+            ContentResolver resolver = context.getContentResolver();
+            try {
+                conn = (HttpURLConnection) new URL(base + "/download/" + fileId).openConnection();
+                conn.setConnectTimeout(5000);
+                conn.setReadTimeout(60000);
+                conn.setRequestMethod("GET");
+                if (conn.getResponseCode() != 200) throw new Exception("HTTP error");
+
+                long expected = -1;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    expected = conn.getContentLengthLong();
+                } else {
+                    expected = conn.getContentLength();
+                }
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    pendingValues = new ContentValues();
+                    pendingValues.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
+                    pendingValues.put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream");
+                    pendingValues.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/PhoneKhati");
+                    pendingValues.put(MediaStore.Downloads.IS_PENDING, 1);
+                    insertedUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, pendingValues);
+                    if (insertedUri != null) dest = resolver.openOutputStream(insertedUri);
+                } else {
+                    File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "PhoneKhati");
+                    if (!dir.exists()) dir.mkdirs();
+                    dest = new FileOutputStream(new File(dir, safeName));
+                }
+                if (dest == null) throw new Exception("Cannot create file");
+
+                in = new BufferedInputStream(conn.getInputStream(), 65536);
+                byte[] buf = new byte[65536];
+                int n;
+                long total = 0;
+                while ((n = in.read(buf)) != -1) {
+                    dest.write(buf, 0, n);
+                    total += n;
+                    bytesReceived.addAndGet(n);
+                    if (expected > 0) {
+                        directProgressPct = (int) Math.min(99, (total * 100L) / expected);
+                    }
+                }
+                dest.flush();
+                dest.close();
+                dest = null;
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && insertedUri != null && pendingValues != null) {
+                    pendingValues.clear();
+                    pendingValues.put(MediaStore.Downloads.IS_PENDING, 0);
+                    resolver.update(insertedUri, pendingValues, null, null);
+                }
+                String stamp = new SimpleDateFormat("hh:mm a", Locale.US).format(new Date());
+                receivedFiles.add(0, new ReceivedEntry(safeName, total, stamp));
+                directDoneFiles = 1;
+                directProgressPct = 100;
+                toast("ফাইল সেভ হয়েছে: Downloads/PhoneKhati/" + safeName);
+            } catch (Exception e) {
+                directError = "ফাইল নামাতে সমস্যা হয়েছে";
+                toast(directError);
+            } finally {
+                try { if (dest != null) dest.close(); } catch (Exception ignored) {}
+                try { if (in != null) in.close(); } catch (Exception ignored) {}
+                if (conn != null) conn.disconnect();
+                activeTransfers.decrementAndGet();
+                directActive.set(false);
+            }
+        }, "pk-direct-pull");
+        t.setDaemon(true);
+        t.start();
+        return true;
+    }
+
+    private long resolveUriSize(Uri uri) {
+        AssetFileDescriptor afd = null;
+        try {
+            afd = context.getContentResolver().openAssetFileDescriptor(uri, "r");
+            if (afd != null && afd.getLength() >= 0) return afd.getLength();
+        } catch (Exception ignored) {
+        } finally {
+            try { if (afd != null) afd.close(); } catch (Exception ignored) {}
+        }
+        return -1;
     }
 
     public void addSharedUri(Uri uri) {
@@ -172,10 +864,10 @@ public class PhoneKhatiShareServer {
             } finally {
                 if (cursor != null) cursor.close();
             }
+            if (size < 0) size = resolveUriSize(uri);
             String mime = cr.getType(uri);
             if (mime == null || mime.isEmpty()) mime = "application/octet-stream";
 
-            // Avoid duplicate URI entries
             for (SharedEntry e : sharedFiles) {
                 if (e.uri.equals(uri)) return;
             }
@@ -199,30 +891,31 @@ public class PhoneKhatiShareServer {
     private List<String> getLocalUrls() {
         List<String> urls = new ArrayList<>();
         if (port <= 0) return urls;
-        try {
-            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
-            while (ifaces != null && ifaces.hasMoreElements()) {
-                NetworkInterface nif = ifaces.nextElement();
-                if (!nif.isUp() || nif.isLoopback()) continue;
-                Enumeration<InetAddress> addrs = nif.getInetAddresses();
-                while (addrs.hasMoreElements()) {
-                    InetAddress addr = addrs.nextElement();
-                    if (addr instanceof Inet4Address && !addr.isLoopbackAddress()) {
-                        String ip = addr.getHostAddress();
-                        if (ip != null && !ip.startsWith("127.")) {
-                            String url = "http://" + ip + ":" + port;
-                            // Prioritize hotspot / LAN ranges
-                            if (ip.startsWith("192.168.")) urls.add(0, url);
-                            else urls.add(url);
-                        }
-                    }
-                }
-            }
-        } catch (Exception ignored) {}
+        for (String ip : getLocalIpv4s()) {
+            urls.add("http://" + ip + ":" + port);
+        }
         return urls;
     }
 
+    private String buildIdentityJson() {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("app", "PhoneKhati");
+            obj.put("protocol", 2);
+            obj.put("deviceId", deviceId);
+            obj.put("deviceName", deviceName);
+            obj.put("model", deviceModel);
+            obj.put("code", radarCode);
+            obj.put("port", port);
+            obj.put("sharedCount", sharedFiles.size());
+            return obj.toString();
+        } catch (Exception e) {
+            return "{}";
+        }
+    }
+
     public String getStatusJson() {
+        pruneStalePeers();
         try {
             JSONObject out = new JSONObject();
             List<String> urls = getLocalUrls();
@@ -248,10 +941,42 @@ public class PhoneKhatiShareServer {
                 rArr.put(o);
             }
 
+            JSONArray pArr = new JSONArray();
+            for (PeerEntry p : peers.values()) {
+                JSONObject o = new JSONObject();
+                o.put("deviceId", p.deviceId);
+                o.put("deviceName", p.deviceName);
+                o.put("model", p.model);
+                o.put("code", p.code);
+                o.put("ip", p.ip);
+                o.put("port", p.port);
+                o.put("url", p.getUrl());
+                o.put("sharedCount", p.sharedCount);
+                o.put("lastSeenMs", p.lastSeenMs);
+                o.put("source", p.source);
+                pArr.put(o);
+            }
+
+            JSONObject transfer = new JSONObject();
+            transfer.put("active", directActive.get());
+            transfer.put("direction", directDirection);
+            transfer.put("label", directLabel);
+            transfer.put("doneFiles", directDoneFiles);
+            transfer.put("totalFiles", directTotalFiles);
+            transfer.put("progressPct", directProgressPct);
+            transfer.put("error", directError);
+
             out.put("running", running);
             out.put("port", port);
             out.put("primaryUrl", urls.isEmpty() ? "" : urls.get(0));
             out.put("urls", urlArr);
+            out.put("deviceId", deviceId);
+            out.put("deviceName", deviceName);
+            out.put("model", deviceModel);
+            out.put("radarCode", radarCode);
+            out.put("scanningRadar", scanningRadar.get());
+            out.put("peers", pArr);
+            out.put("transfer", transfer);
             out.put("sharedFiles", sArr);
             out.put("receivedFiles", rArr);
             out.put("bytesSent", bytesSent.get());
@@ -261,6 +986,17 @@ public class PhoneKhatiShareServer {
         } catch (Exception e) {
             return "{\"running\":false}";
         }
+    }
+
+    private String readStreamString(InputStream is) throws Exception {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        byte[] buf = new byte[2048];
+        int n;
+        while ((n = is.read(buf)) != -1) {
+            baos.write(buf, 0, n);
+            if (baos.size() > 262144) break;
+        }
+        return baos.toString("UTF-8");
     }
 
     private String readLineAscii(InputStream in) throws Exception {
@@ -291,6 +1027,7 @@ public class PhoneKhatiShareServer {
             String fullPath = parts[1];
 
             long contentLength = -1;
+            boolean isChunked = false;
             String line;
             while ((line = readLineAscii(in)) != null && !line.isEmpty()) {
                 String lower = line.toLowerCase(Locale.ROOT);
@@ -298,6 +1035,8 @@ public class PhoneKhatiShareServer {
                     try {
                         contentLength = Long.parseLong(line.substring(15).trim());
                     } catch (Exception ignored) {}
+                } else if (lower.startsWith("transfer-encoding:") && lower.contains("chunked")) {
+                    isChunked = true;
                 }
             }
 
@@ -309,8 +1048,32 @@ public class PhoneKhatiShareServer {
                 query = fullPath.substring(qIdx + 1);
             }
 
-            if ("GET".equals(method) && "/".equals(path)) {
+            if ("OPTIONS".equals(method)) {
+                out.write(("HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                out.flush();
+            } else if ("GET".equals(method) && "/".equals(path)) {
                 sendPortalHtml(out);
+            } else if ("GET".equals(method) && "/pk-discover".equals(path)) {
+                sendJson(out, buildIdentityJson());
+            } else if ("POST".equals(method) && "/pk-connect".equals(path)) {
+                String fromName = "PhoneKhati Peer";
+                String fromCode = "0000";
+                String fromId = "";
+                int fromPort = 8787;
+                for (String kv : query.split("&")) {
+                    if (kv.startsWith("from=")) fromName = URLDecoder.decode(kv.substring(5), "UTF-8");
+                    else if (kv.startsWith("code=")) fromCode = URLDecoder.decode(kv.substring(5), "UTF-8");
+                    else if (kv.startsWith("id=")) fromId = URLDecoder.decode(kv.substring(3), "UTF-8");
+                    else if (kv.startsWith("port=")) {
+                        try { fromPort = Integer.parseInt(kv.substring(5)); } catch (Exception ignored) {}
+                    }
+                }
+                String senderIp = socket.getInetAddress() != null ? socket.getInetAddress().getHostAddress() : "";
+                if (!fromId.isEmpty() && !fromId.equals(deviceId) && !senderIp.isEmpty()) {
+                    peers.put(fromId, new PeerEntry(fromId, fromName, "", fromCode, senderIp, fromPort, 0, System.currentTimeMillis(), "direct"));
+                }
+                toast(fromName + " (PK-" + fromCode + ") আপনার সাথে যুক্ত হয়েছে");
+                sendJson(out, buildIdentityJson());
             } else if ("GET".equals(method) && "/files.json".equals(path)) {
                 sendJson(out, getStatusJson());
             } else if ("GET".equals(method) && path.startsWith("/download/")) {
@@ -318,12 +1081,15 @@ public class PhoneKhatiShareServer {
                 sendSharedFile(out, id);
             } else if ("POST".equals(method) && "/upload".equals(path)) {
                 String rawName = "Received_" + System.currentTimeMillis();
+                String from = "";
                 for (String kv : query.split("&")) {
                     if (kv.startsWith("name=")) {
                         rawName = URLDecoder.decode(kv.substring(5), "UTF-8");
+                    } else if (kv.startsWith("from=")) {
+                        from = URLDecoder.decode(kv.substring(5), "UTF-8");
                     }
                 }
-                receiveUploadedFile(in, out, rawName, contentLength);
+                receiveUploadedFile(in, out, rawName, from, contentLength, isChunked);
             } else {
                 String notFound = "Not Found";
                 byte[] b = notFound.getBytes(StandardCharsets.UTF_8);
@@ -341,6 +1107,7 @@ public class PhoneKhatiShareServer {
         byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
         String headers = "HTTP/1.1 200 OK\r\n"
             + "Content-Type: application/json; charset=UTF-8\r\n"
+            + "Access-Control-Allow-Origin: *\r\n"
             + "Content-Length: " + bytes.length + "\r\n"
             + "Cache-Control: no-store\r\n"
             + "Connection: close\r\n\r\n";
@@ -372,6 +1139,7 @@ public class PhoneKhatiShareServer {
             StringBuilder h = new StringBuilder();
             h.append("HTTP/1.1 200 OK\r\n");
             h.append("Content-Type: ").append(target.mime).append("\r\n");
+            h.append("Access-Control-Allow-Origin: *\r\n");
             h.append("Content-Disposition: attachment; filename=\"").append(safeAscii)
                 .append("\"; filename*=UTF-8''").append(encodedName).append("\r\n");
             if (target.sizeBytes >= 0) {
@@ -393,7 +1161,35 @@ public class PhoneKhatiShareServer {
         }
     }
 
-    private void receiveUploadedFile(InputStream in, OutputStream out, String rawName, long contentLength) throws Exception {
+    private long copyChunkedBody(InputStream in, OutputStream dest) throws Exception {
+        long total = 0;
+        byte[] buf = new byte[65536];
+        while (true) {
+            String sizeLine = readLineAscii(in);
+            if (sizeLine == null) break;
+            int semi = sizeLine.indexOf(';');
+            if (semi >= 0) sizeLine = sizeLine.substring(0, semi);
+            sizeLine = sizeLine.trim();
+            if (sizeLine.isEmpty()) continue;
+            long chunkSize = Long.parseLong(sizeLine, 16);
+            if (chunkSize <= 0) break;
+            long rem = chunkSize;
+            while (rem > 0) {
+                int toRead = (int) Math.min(buf.length, rem);
+                int n = in.read(buf, 0, toRead);
+                if (n <= 0) return total;
+                dest.write(buf, 0, n);
+                total += n;
+                bytesReceived.addAndGet(n);
+                rem -= n;
+            }
+            // consume trailing CRLF
+            readLineAscii(in);
+        }
+        return total;
+    }
+
+    private void receiveUploadedFile(InputStream in, OutputStream out, String rawName, String from, long contentLength, boolean isChunked) throws Exception {
         String safeName = rawName.replaceAll("[/\\\\:*?\"<>|]", "_").trim();
         if (safeName.isEmpty()) safeName = "Received_" + System.currentTimeMillis();
 
@@ -427,16 +1223,20 @@ public class PhoneKhatiShareServer {
                 return;
             }
 
-            byte[] buf = new byte[65536];
-            long remaining = contentLength >= 0 ? contentLength : Long.MAX_VALUE;
-            while (remaining > 0) {
-                int toRead = (int) Math.min(buf.length, remaining);
-                int n = in.read(buf, 0, toRead);
-                if (n <= 0) break;
-                dest.write(buf, 0, n);
-                total += n;
-                bytesReceived.addAndGet(n);
-                if (contentLength >= 0) remaining -= n;
+            if (isChunked) {
+                total = copyChunkedBody(in, dest);
+            } else {
+                byte[] buf = new byte[65536];
+                long remaining = contentLength >= 0 ? contentLength : Long.MAX_VALUE;
+                while (remaining > 0) {
+                    int toRead = (int) Math.min(buf.length, remaining);
+                    int n = in.read(buf, 0, toRead);
+                    if (n <= 0) break;
+                    dest.write(buf, 0, n);
+                    total += n;
+                    bytesReceived.addAndGet(n);
+                    if (contentLength >= 0) remaining -= n;
+                }
             }
             dest.flush();
             dest.close();
@@ -450,7 +1250,8 @@ public class PhoneKhatiShareServer {
 
             String stamp = new SimpleDateFormat("hh:mm a", Locale.US).format(new Date());
             receivedFiles.add(0, new ReceivedEntry(safeName, total, stamp));
-            toast("ফাইল রিসিভ হয়েছে: Downloads/PhoneKhati/" + safeName);
+            String prefix = (from != null && !from.isEmpty()) ? (from + " থেকে ") : "";
+            toast(prefix + "ফাইল রিসিভ হয়েছে: Downloads/PhoneKhati/" + safeName);
             sendJson(out, "{\"ok\":true,\"name\":" + JSONObject.quote(safeName) + ",\"bytes\":" + total + "}");
         } catch (Exception e) {
             sendJson(out, "{\"ok\":false}");
@@ -461,9 +1262,10 @@ public class PhoneKhatiShareServer {
     }
 
     private void sendPortalHtml(OutputStream out) throws Exception {
+        String safeTitle = deviceName.replace("<", "&lt;").replace(">", "&gt;");
         String html = "<!doctype html><html lang='bn'><head><meta charset='utf-8'>"
             + "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-            + "<title>ফোন খাঁটি — দ্রুত শেয়ার</title>"
+            + "<title>ফোন খাঁটি — দ্রুত শেয়ার (" + safeTitle + ")</title>"
             + "<style>body{margin:0;background:#060A10;color:#F1F5F9;font-family:system-ui,-apple-system,sans-serif;padding:18px}"
             + ".card{background:#0C121B;border:1px solid #1E293B;border-radius:16px;padding:16px;margin-bottom:14px}"
             + "h1{font-size:20px;margin:0 0 4px;color:#22D3EE}h2{font-size:15px;margin:0 0 10px}"
@@ -472,7 +1274,7 @@ public class PhoneKhatiShareServer {
             + "a.btn,button.btn{background:#22D3EE;color:#060A10;text-decoration:none;border:0;border-radius:10px;padding:9px 14px;font-weight:700;font-size:13px;cursor:pointer;white-space:nowrap}"
             + "input[type=file]{width:100%;margin:8px 0 12px;color:#CBD5E1}#st{font-size:12px;color:#34D399;margin-top:8px}"
             + "</style></head><body>"
-            + "<div class='card'><h1>ফোন খাঁটি — দ্রুত শেয়ার</h1><div class='sz'>১০০% অ্যাড-মুক্ত অফলাইন Wi-Fi ফাইল ট্রান্সফার</div></div>"
+            + "<div class='card'><h1>" + safeTitle + "</h1><div class='sz'>আইডি: PK-" + radarCode + " · ১০০% অ্যাড-মুক্ত অফলাইন Wi-Fi ট্রান্সফার</div></div>"
             + "<div class='card'><h2>এই ফোন থেকে ফাইল নিন</h2><div id='list' class='sz'>লোড হচ্ছে...</div></div>"
             + "<div class='card'><h2>এই ফোনে ফাইল পাঠান</h2>"
             + "<input id='f' type='file' multiple>"
