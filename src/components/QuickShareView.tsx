@@ -28,6 +28,7 @@ import {
   CheckCircle2,
   Radio,
   Camera,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   InstalledAppInfo,
@@ -37,20 +38,22 @@ import {
   addNativeInstalledAppApk,
   clearNativeSharedFiles,
   connectNativeSharePeer,
-  connectNativeToHotspot,
+  connectNativeToHotspotAndSend,
   disconnectNativeJoinedHotspot,
   fetchNativePeerFiles,
+  getNativeMissingPermissionsCount,
   isRunningInNativeApk,
   listNativeInstalledApps,
   nativeShareText,
   openNativeHotspotSettings,
   openNativeTypedFilePicker,
-  openNativeWifiSettings,
   pullNativeFileFromPeer,
   readShareServerStatus,
   removeNativeSharedByPackage,
   removeNativeSharedFile,
+  requestNativeAllSharePermissions,
   sendNativeFilesToPeer,
+  setNativeKeepScreenOn,
   setNativeShareDeviceName,
   startNativeLocalHotspot,
   startNativeReceiveMode,
@@ -123,7 +126,7 @@ const EMPTY_STATUS: ShareServerStatus = {
   activeTransfers: 0,
 };
 
-type ShareStage = 'home' | 'connect_send' | 'connect_receive' | 'studio';
+type ShareStage = 'home' | 'send_studio' | 'receive_qr' | 'radar';
 type StudioCategory = 'apps' | 'photos' | 'videos' | 'audio' | 'files' | 'peer_files';
 
 export function QuickShareView() {
@@ -131,6 +134,7 @@ export function QuickShareView() {
   const [stage, setStage] = useState<ShareStage>('home');
   const [category, setCategory] = useState<StudioCategory>('apps');
   const [status, setStatus] = useState<ShareServerStatus>(EMPTY_STATUS);
+  const [missingPerms, setMissingPerms] = useState(0);
 
   const [wifiQrDataUrl, setWifiQrDataUrl] = useState('');
   const [portalQrDataUrl, setPortalQrDataUrl] = useState('');
@@ -158,17 +162,18 @@ export function QuickShareView() {
   const previewInputRef = useRef<HTMLInputElement | null>(null);
   const lastSeenConnectAtRef = useRef<number>(0);
 
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string) => {
     setToast(msg);
     window.setTimeout(() => {
       setToast((curr) => (curr === msg ? null : curr));
-    }, 2600);
-  };
+    }, 3000);
+  }, []);
 
   const syncStatus = useCallback(() => {
     if (!isNative) return;
     const next = readShareServerStatus();
     if (next) setStatus(next);
+    setMissingPerms(getNativeMissingPermissionsCount());
   }, [isNative]);
 
   useEffect(() => {
@@ -178,7 +183,16 @@ export function QuickShareView() {
     return () => window.clearInterval(timer);
   }, [isNative, syncStatus]);
 
-  // Auto-attach peer (and enter Studio from connect screens) whenever a friend connects to us
+  // Keep screen awake during active sharing/receiving so Android never drops the Hotspot
+  useEffect(() => {
+    if (!isNative) return;
+    setNativeKeepScreenOn(stage !== 'home');
+    return () => {
+      setNativeKeepScreenOn(false);
+    };
+  }, [isNative, stage]);
+
+  // Always attach connected peer whenever handshake completes (stay on current screen cleanly!)
   useEffect(() => {
     const lp = status.lastConnectedPeer;
     if (!lp || !lp.atMs || lp.atMs <= lastSeenConnectAtRef.current) return;
@@ -195,14 +209,10 @@ export function QuickShareView() {
       lastSeenMs: lp.atMs,
       source: 'direct',
     });
-    if (stage === 'connect_send' || stage === 'connect_receive') {
-      setStage('studio');
-      setCategory('apps');
-    }
     showToast(`${lp.deviceName} যুক্ত হয়েছে`);
-  }, [status.lastConnectedPeer, stage]);
+  }, [status.lastConnectedPeer, showToast]);
 
-  // Generate Hotspot Wi-Fi QR
+  // Receiver Hotspot QR
   useEffect(() => {
     let active = true;
     const qr = status.hotspot?.active && status.hotspot?.wifiQr ? status.hotspot.wifiQr : '';
@@ -210,7 +220,7 @@ export function QuickShareView() {
       setWifiQrDataUrl('');
       return;
     }
-    QRCode.toDataURL(qr, { width: 220, margin: 2, color: { dark: '#030B16', light: '#F8FAFC' }, errorCorrectionLevel: 'M' })
+    QRCode.toDataURL(qr, { width: 240, margin: 2, color: { dark: '#030B16', light: '#F8FAFC' }, errorCorrectionLevel: 'M' })
       .then((u) => active && setWifiQrDataUrl(u))
       .catch(() => active && setWifiQrDataUrl(''));
     return () => {
@@ -218,7 +228,7 @@ export function QuickShareView() {
     };
   }, [status.hotspot?.active, status.hotspot?.wifiQr]);
 
-  // Generate Browser Portal QR (no-app transfer)
+  // Optional Browser Portal QR (for phones without PhoneKhati)
   useEffect(() => {
     let active = true;
     const url = status.running && status.primaryUrl ? status.primaryUrl : '';
@@ -226,7 +236,7 @@ export function QuickShareView() {
       setPortalQrDataUrl('');
       return;
     }
-    QRCode.toDataURL(url, { width: 220, margin: 2, color: { dark: '#030B16', light: '#F8FAFC' }, errorCorrectionLevel: 'M' })
+    QRCode.toDataURL(url, { width: 240, margin: 2, color: { dark: '#030B16', light: '#F8FAFC' }, errorCorrectionLevel: 'M' })
       .then((u) => active && setPortalQrDataUrl(u))
       .catch(() => active && setPortalQrDataUrl(''));
     return () => {
@@ -234,9 +244,9 @@ export function QuickShareView() {
     };
   }, [status.running, status.primaryUrl]);
 
-  // Load real installed apps (with real icons) when Studio -> Apps opens
+  // Load real installed apps (with original icons) in Send Studio
   useEffect(() => {
-    if (stage !== 'studio' || category !== 'apps' || appsLoaded) return;
+    if (stage !== 'send_studio' || category !== 'apps' || appsLoaded) return;
     if (!isNative) {
       setInstalledApps([
         {
@@ -257,6 +267,8 @@ export function QuickShareView() {
   }, [stage, category, appsLoaded, isNative]);
 
   const peers = status.peers || [];
+  const activePeer = connectedPeer || (peers.length > 0 ? peers[0] : null);
+
   const filteredPeers = useMemo(() => {
     const q = radarSearch.trim().toLowerCase();
     if (!q) return peers;
@@ -307,27 +319,35 @@ export function QuickShareView() {
     }
   };
 
-  // One-click Send: bundles permissions + server + offline Hotspot automatically
+  // True SHAREit SEND: Sender picks files first (no confusing Hotspot QR on Sender!)
   const handleStartSend = () => {
-    setStage('connect_send');
+    if (isNative) {
+      if (getNativeMissingPermissionsCount() > 0) {
+        requestNativeAllSharePermissions();
+      }
+      startNativeShareServer();
+    }
+    setStage('send_studio');
+    setCategory('apps');
+  };
+
+  // True SHAREit RECEIVE: Receiver turns ON offline Hotspot automatically & SHOWS the QR code
+  const handleStartReceive = () => {
+    setStage('receive_qr');
     setShowBrowserQr(false);
     setConnectedPeer(null);
     if (!isNative) {
-      showToast('অটো-হটস্পট PhoneKhati Android APK-তে সরাসরি চালু হয়');
+      showToast('অটো-হটস্পট ও QR রিসিভার PhoneKhati Android APK-তে চালু হয়');
       return;
     }
     startNativeLocalHotspot();
     window.setTimeout(syncStatus, 400);
   };
 
-  // One-click Receive: bundles permissions + server + radar scan automatically
-  const handleStartReceive = () => {
-    setStage('connect_receive');
-    setConnectedPeer(null);
-    if (!isNative) {
-      showToast('রাডার স্ক্যান PhoneKhati Android APK-তে চালু হয়');
-      return;
-    }
+  // Optional Radar search screen
+  const handleOpenRadar = () => {
+    setStage('radar');
+    if (!isNative) return;
     if (!startNativeReceiveMode()) {
       startNativeShareServer();
       triggerNativeRadarScan();
@@ -342,6 +362,7 @@ export function QuickShareView() {
     setScannerOpen(false);
     setStage('home');
     if (isNative) {
+      setNativeKeepScreenOn(false);
       disconnectNativeJoinedHotspot();
       stopNativeLocalHotspot();
       stopNativeShareServer();
@@ -349,39 +370,61 @@ export function QuickShareView() {
     }
   };
 
+  const handleLoadPeerFiles = useCallback(
+    (peer: SharePeer) => {
+      if (!isNative) return;
+      setLoadingPeerFiles(true);
+      try {
+        const res = fetchNativePeerFiles(peer.url);
+        setPeerFiles(res.sharedFiles || []);
+      } finally {
+        setLoadingPeerFiles(false);
+      }
+    },
+    [isNative],
+  );
+
   const handleConnectPeer = useCallback(
     (peer: SharePeer, openPeerFiles: boolean) => {
       setConnectedPeer(peer);
       if (isNative) connectNativeSharePeer(peer.url);
-      setStage('studio');
+      if (stage === 'radar') {
+        setStage('send_studio');
+      }
       if (openPeerFiles) {
         setCategory('peer_files');
         handleLoadPeerFiles(peer);
       } else {
         setCategory('apps');
       }
+      showToast(`${peer.deviceName} যুক্ত হয়েছে`);
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [isNative],
+    [isNative, stage, handleLoadPeerFiles, showToast],
   );
 
+  // Sender scans Receiver's Hotspot QR → auto-joins Hotspot → auto-handshakes → auto-sends ALL selected files!
   const handleQrDetected = useCallback(
     (res: ParsedQrResult) => {
       setScannerOpen(false);
       if (res.type === 'wifi') {
-        setStage('connect_receive');
+        const autoSend = sharedList.length > 0;
+        setStage('send_studio');
         if (!isNative) {
-          showToast(`হটস্পট QR পাওয়া গেছে: ${res.ssid} (Android APK-তে সরাসরি যুক্ত হবে)`);
+          showToast(`হটস্পট QR পাওয়া গেছে: ${res.ssid} (Android APK-তে সরাসরি যুক্ত হয়ে ফাইল যাবে)`);
           return;
         }
         startNativeShareServer();
-        const started = connectNativeToHotspot(res.ssid, res.password);
-        if (started) {
-          showToast(`হটস্পটে যুক্ত হচ্ছে: ${res.ssid}...`);
+        const ok = connectNativeToHotspotAndSend(res.ssid, res.password, autoSend);
+        if (ok) {
+          showToast(
+            autoSend
+              ? `যুক্ত হচ্ছে: ${res.ssid} — যুক্ত হলেই ${sharedList.length}টি ফাইল নিজে থেকে যাবে`
+              : `যুক্ত হচ্ছে: ${res.ssid}...`,
+          );
         } else {
-          showToast('হটস্পটে সরাসরি সংযোগ শুরু করা যায়নি');
+          showToast('রিসিভারের হটস্পটে যুক্ত হওয়া যায়নি');
         }
-        window.setTimeout(syncStatus, 500);
+        window.setTimeout(syncStatus, 450);
         return;
       }
 
@@ -408,16 +451,23 @@ export function QuickShareView() {
             lastSeenMs: Date.now(),
             source: 'qr',
           };
-          handleConnectPeer(found, true);
+          setConnectedPeer(found);
+          setStage('send_studio');
+          if (sharedList.length > 0) {
+            sendNativeFilesToPeer(found.url);
+            showToast(`${found.deviceName}-এ ${sharedList.length}টি ফাইল পাঠানো হচ্ছে...`);
+          } else {
+            showToast(`${found.deviceName} যুক্ত হয়েছে`);
+          }
         } else {
-          showToast(out.error || 'প্রেরক ফোনে পৌঁছানো যায়নি');
+          showToast(out.error || 'রিসিভার ফোনে পৌঁছানো যায়নি');
         }
         return;
       }
 
-      showToast('প্রেরক ফোনের হটস্পট QR স্ক্যান করুন');
+      showToast('রিসিভার ফোনের স্ক্রিনে থাকা হটস্পট QR কোড স্ক্যান করুন');
     },
-    [isNative, syncStatus, handleConnectPeer],
+    [isNative, sharedList.length, syncStatus, showToast],
   );
 
   const handleDirectIpConnect = () => {
@@ -442,23 +492,12 @@ export function QuickShareView() {
           lastSeenMs: Date.now(),
           source: 'manual',
         };
-        handleConnectPeer(found, stage === 'connect_receive');
+        handleConnectPeer(found, false);
       } else {
         showToast(res.error || 'পাওয়া যায়নি');
       }
     } finally {
       setConnectingIp(false);
-    }
-  };
-
-  const handleLoadPeerFiles = (peer: SharePeer) => {
-    if (!isNative) return;
-    setLoadingPeerFiles(true);
-    try {
-      const res = fetchNativePeerFiles(peer.url);
-      setPeerFiles(res.sharedFiles || []);
-    } finally {
-      setLoadingPeerFiles(false);
     }
   };
 
@@ -515,29 +554,24 @@ export function QuickShareView() {
     e.target.value = '';
   };
 
+  // True SHAREit SEND button: sends immediately if connected, otherwise opens Camera QR Scanner to scan Receiver!
   const handleSendNow = () => {
     if (sharedList.length === 0) {
-      showToast('আগে অন্তত ১টি ফাইল বা অ্যাপ বাছাই করুন');
+      showToast('আগে অন্তত ১টি অ্যাপ বা ফাইল বাছাই করুন');
       return;
     }
-    const targetPeer = connectedPeer || (peers.length > 0 ? peers[0] : null);
-    if (targetPeer && isNative) {
-      setConnectedPeer(targetPeer);
-      if (sendNativeFilesToPeer(targetPeer.url)) {
-        showToast(`${targetPeer.deviceName}-এ পাঠানো হচ্ছে...`);
+    if (activePeer && isNative) {
+      setConnectedPeer(activePeer);
+      if (sendNativeFilesToPeer(activePeer.url)) {
+        showToast(`${activePeer.deviceName}-এ পাঠানো হচ্ছে...`);
         window.setTimeout(syncStatus, 250);
       } else {
-        showToast('পাঠানো শুরু করা যায়নি — অন্য ফোনটি যুক্ত আছে কি দেখুন');
+        showToast('পাঠানো শুরু করা যায়নি — আবার চেষ্টা করুন');
       }
       return;
     }
-    // No peer connected yet: ensure Hotspot QR is ready so the receiver can scan and connect
-    setShowBrowserQr(false);
-    setStage('connect_send');
-    if (isNative && !hotspot?.active && !hotspot?.starting) {
-      startNativeLocalHotspot();
-    }
-    showToast('অন্য ফোন দিয়ে এই হটস্পট QR স্ক্যান করলেই পাঠানো যাবে');
+    // Not connected yet → Sender opens Camera QR Scanner to scan Receiver's QR code
+    setScannerOpen(true);
   };
 
   const handleSaveName = () => {
@@ -568,7 +602,7 @@ export function QuickShareView() {
           {stage !== 'home' && (
             <button
               type="button"
-              onClick={() => (stage === 'studio' ? setStage('connect_send') : handleCloseAll())}
+              onClick={() => (stage === 'radar' ? setStage('send_studio') : setStage('home'))}
               aria-label="পিছনে যান"
               className="w-9 h-9 rounded-xl border border-slate-800 bg-[#0C121B] hover:border-cyan-500/50 flex items-center justify-center text-slate-200 cursor-pointer shrink-0"
             >
@@ -616,7 +650,7 @@ export function QuickShareView() {
           </div>
         </div>
 
-        {stage !== 'home' && (
+        {(stage !== 'home' || status.running || hotspot?.active) && (
           <button
             type="button"
             onClick={handleCloseAll}
@@ -633,7 +667,7 @@ export function QuickShareView() {
         </div>
       )}
 
-      {/* Live Transfer Bar */}
+      {/* Live Transfer Progress Bar (visible on both Sender and Receiver!) */}
       {transfer && (transfer.active || transfer.error) && (
         <div
           className={`rounded-2xl border p-4 space-y-2 ${
@@ -659,9 +693,31 @@ export function QuickShareView() {
         </div>
       )}
 
-      {/* ========== HOME: ULTRA-CLEAN 2 BUTTONS ========== */}
+      {/* ========== HOME: ULTRA-CLEAN 2 BUTTONS (TRUE SHAREit ROLES) ========== */}
       {stage === 'home' && (
-        <div className="space-y-6 pt-2">
+        <div className="space-y-5 pt-2">
+          {isNative && missingPerms > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                requestNativeAllSharePermissions();
+                window.setTimeout(syncStatus, 1000);
+              }}
+              className="w-full rounded-2xl border border-amber-500/45 bg-amber-500/10 hover:bg-amber-500/20 px-4 py-3 flex items-center justify-between gap-3 text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <ShieldCheck className="w-5 h-5 text-amber-300 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-amber-200">সব পারমিশন একবারে চালু করুন</div>
+                  <div className="text-[11px] text-amber-200/75 truncate">Wi-Fi, Bluetooth, ক্যামেরা ও ফাইল ({missingPerms}টি বাকি)</div>
+                </div>
+              </div>
+              <span className="rounded-lg bg-amber-400 px-3 py-1 text-[11px] font-bold text-slate-950 shrink-0">
+                Allow
+              </span>
+            </button>
+          )}
+
           <div className="grid grid-cols-2 gap-4">
             <button
               type="button"
@@ -673,7 +729,7 @@ export function QuickShareView() {
               </div>
               <div className="text-center">
                 <div className="text-xl sm:text-2xl font-bold text-slate-50">পাঠান</div>
-                <div className="text-[11px] text-slate-400 mt-0.5">অটো হটস্পট চালু</div>
+                <div className="text-[11px] text-slate-400 mt-0.5">ফাইল বাছাই → QR স্ক্যান</div>
               </div>
             </button>
 
@@ -687,19 +743,10 @@ export function QuickShareView() {
               </div>
               <div className="text-center">
                 <div className="text-xl sm:text-2xl font-bold text-slate-50">গ্রহণ করুন</div>
-                <div className="text-[11px] text-slate-400 mt-0.5">রাডার স্ক্যান</div>
+                <div className="text-[11px] text-slate-400 mt-0.5">অটো হটস্পট ও QR দেখান</div>
               </div>
             </button>
           </div>
-
-          <button
-            type="button"
-            onClick={() => setScannerOpen(true)}
-            className="w-full min-h-[52px] rounded-2xl border border-cyan-500/40 bg-[#0C121B] hover:border-cyan-400 hover:bg-cyan-500/10 text-cyan-300 font-bold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
-          >
-            <Camera className="w-4 h-4" />
-            ক্যামেরা দিয়ে QR স্ক্যান করে যুক্ত হোন
-          </button>
 
           <div className="rounded-2xl border border-slate-800/80 bg-[#0C121B] px-5 py-3.5 flex items-center justify-around text-center">
             <div>
@@ -724,8 +771,8 @@ export function QuickShareView() {
 
           {receivedList.length > 0 && (
             <div className="rounded-2xl border border-slate-800 bg-[#0C121B] p-4 space-y-2">
-              <div className="text-xs font-semibold text-emerald-400">সর্বশেষ প্রাপ্ত ফাইল</div>
-              {receivedList.slice(0, 4).map((rf, i) => (
+              <div className="text-xs font-semibold text-emerald-400">সর্বশেষ প্রাপ্ত ফাইল (Downloads/PhoneKhati)</div>
+              {receivedList.slice(0, 5).map((rf, i) => (
                 <div key={`${rf.name}-${i}`} className="flex items-center justify-between gap-2 text-xs py-1 border-t border-slate-800/60 first:border-0">
                   <span className="text-slate-200 truncate">{rf.name}</span>
                   <span className="font-mono text-[10px] text-slate-500 shrink-0">{formatBytes(rf.sizeBytes)}</span>
@@ -736,24 +783,33 @@ export function QuickShareView() {
         </div>
       )}
 
-      {/* ========== CONNECT SEND: ONE CLEAN FOCUSED CARD ========== */}
-      {stage === 'connect_send' && (
+      {/* ========== RECEIVE: AUTO HOTSPOT + SHOWS 1 CRYSTAL-CLEAR QR ========== */}
+      {stage === 'receive_qr' && (
         <div className="space-y-4">
-          <section className="rounded-3xl border border-slate-800 bg-[#0C121B] p-6 flex flex-col items-center text-center gap-5">
+          <section className="rounded-3xl border border-emerald-500/35 bg-[#0C121B] p-6 flex flex-col items-center text-center gap-5">
             <div className="flex items-center gap-2 text-sm font-bold text-slate-50">
-              <Radio className={`w-4 h-4 text-cyan-400 ${hotspot?.active || hotspot?.starting ? 'animate-pulse' : ''}`} />
-              {hotspot?.active
-                ? 'হটস্পট চালু — অন্য ফোন যুক্ত হোক'
-                : hotspot?.starting
-                  ? 'হটস্পট চালু হচ্ছে...'
-                  : 'সংযোগ প্রস্তুত করা হচ্ছে'}
+              <Radio className={`w-4 h-4 text-emerald-400 ${hotspot?.active || hotspot?.starting ? 'animate-pulse' : ''}`} />
+              {activePeer
+                ? `যুক্ত: ${activePeer.deviceName} — ফাইল আসছে...`
+                : hotspot?.active
+                  ? 'হটস্পট চালু — প্রেরককে এই QR স্ক্যান করতে দিন'
+                  : hotspot?.starting
+                    ? 'হটস্পট চালু হচ্ছে...'
+                    : 'হটস্পট প্রস্তুত করা হচ্ছে'}
             </div>
 
-            {/* Primary QR: Hotspot Wi-Fi QR or Browser QR */}
+            {activePeer && (
+              <div className="w-full rounded-xl border border-emerald-500/50 bg-emerald-500/15 px-4 py-2.5 flex items-center justify-center gap-2 text-xs font-bold text-emerald-200">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                {activePeer.deviceName} (PK-{activePeer.code}) সংযুক্ত আছে
+              </div>
+            )}
+
+            {/* Primary QR: Receiver Hotspot QR (or optional Browser QR for friends without PhoneKhati) */}
             {!showBrowserQr && hotspot?.active && wifiQrDataUrl ? (
               <div className="space-y-3 flex flex-col items-center">
-                <div className="rounded-2xl bg-slate-50 p-3 shadow-[0_0_28px_rgba(34,211,238,0.16)]">
-                  <img src={wifiQrDataUrl} alt="হটস্পট QR" className="w-48 h-48 object-contain" />
+                <div className="rounded-2xl bg-slate-50 p-3 shadow-[0_0_30px_rgba(16,185,129,0.2)]">
+                  <img src={wifiQrDataUrl} alt="রিসিভার হটস্পট QR" className="w-52 h-52 object-contain" />
                 </div>
                 <div className="flex flex-wrap items-center justify-center gap-2 text-xs font-mono">
                   <span className="rounded-lg bg-[#070C14] border border-slate-800 px-3 py-1.5 text-slate-100">
@@ -763,18 +819,21 @@ export function QuickShareView() {
                     <button
                       type="button"
                       onClick={() => handleCopy(hotspot.password, 'পাসওয়ার্ড')}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#070C14] border border-slate-800 hover:border-cyan-500/40 px-3 py-1.5 text-emerald-300 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#070C14] border border-slate-800 hover:border-emerald-500/40 px-3 py-1.5 text-emerald-300 cursor-pointer"
                     >
                       {hotspot.password}
                       <Copy className="w-3 h-3" />
                     </button>
                   )}
                 </div>
+                <p className="text-xs text-slate-400 max-w-xs leading-relaxed">
+                  যে ফোন থেকে ফাইল পাঠাবে, সেই ফোনে <strong className="text-cyan-300">“পাঠান”</strong> চেপে এই QR স্ক্যান করলেই সরাসরি ফাইল চলে আসবে।
+                </p>
               </div>
             ) : showBrowserQr && portalQrDataUrl ? (
               <div className="space-y-3 flex flex-col items-center w-full max-w-xs">
                 <div className="rounded-2xl bg-slate-50 p-3">
-                  <img src={portalQrDataUrl} alt="ব্রাউজার QR" className="w-48 h-48 object-contain" />
+                  <img src={portalQrDataUrl} alt="ব্রাউজার QR" className="w-52 h-52 object-contain" />
                 </div>
                 <div className="w-full flex items-center gap-1.5 rounded-xl border border-slate-700 bg-[#070C14] px-3 py-2">
                   <span className="font-mono text-xs text-cyan-300 truncate flex-1 select-all">{status.primaryUrl}</span>
@@ -800,10 +859,10 @@ export function QuickShareView() {
                 </button>
               </div>
             ) : (
-              <div className="w-48 h-48 rounded-2xl border border-dashed border-slate-700 bg-[#070C14] flex flex-col items-center justify-center gap-2 p-4">
-                <Wifi className={`w-8 h-8 text-cyan-400 ${hotspot?.starting ? 'animate-pulse' : 'opacity-60'}`} />
+              <div className="w-52 h-52 rounded-2xl border border-dashed border-slate-700 bg-[#070C14] flex flex-col items-center justify-center gap-2 p-4">
+                <Wifi className={`w-8 h-8 text-emerald-400 ${hotspot?.starting ? 'animate-pulse' : 'opacity-60'}`} />
                 <span className="text-xs text-slate-400 leading-relaxed">
-                  {hotspot?.error || (isNative ? 'এক ক্লিকে চালু হচ্ছে...' : 'Android APK-তে অটো-হটস্পট চালু হবে')}
+                  {hotspot?.error || (isNative ? 'এক ক্লিকে হটস্পট চালু হচ্ছে...' : 'Android APK-তে অটো-হটস্পট ও QR চালু হবে')}
                 </span>
               </div>
             )}
@@ -814,7 +873,7 @@ export function QuickShareView() {
                 <button
                   type="button"
                   onClick={() => startNativeLocalHotspot()}
-                  className="rounded-lg bg-cyan-500 px-3.5 py-2 text-xs font-bold text-slate-950 cursor-pointer"
+                  className="rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 cursor-pointer"
                 >
                   আবার চেষ্টা
                 </button>
@@ -828,253 +887,106 @@ export function QuickShareView() {
               </div>
             )}
 
-            {/* Clean Mode Toggle (No visual clutter!) */}
-            <button
-              type="button"
-              onClick={() => setShowBrowserQr((v) => !v)}
-              className="text-xs font-medium text-cyan-300 hover:text-cyan-200 inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <QrCode className="w-3.5 h-3.5" />
-              {showBrowserQr ? 'হটস্পট QR দেখুন' : 'অন্য ফোনে অ্যাপ নেই? ব্রাউজার QR / লিংক'}
-            </button>
-
-            {/* Live Connected PhoneKhati Peer(s) */}
-            {peers.length > 0 && (
-              <div className="w-full space-y-2 pt-2 border-t border-slate-800">
-                {peers.map((p) => (
-                  <button
-                    key={p.deviceId}
-                    type="button"
-                    onClick={() => {
-                      if (sharedList.length > 0 && isNative) {
-                        setConnectedPeer(p);
-                        if (sendNativeFilesToPeer(p.url)) {
-                          showToast(`${p.deviceName}-এ ${sharedList.length}টি ফাইল পাঠানো হচ্ছে...`);
-                          window.setTimeout(syncStatus, 250);
-                        }
-                      } else {
-                        handleConnectPeer(p, false);
-                      }
-                    }}
-                    className="w-full rounded-xl border border-emerald-500/50 bg-emerald-500/10 hover:bg-emerald-500/20 px-4 py-3 flex items-center justify-between gap-3 cursor-pointer"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <Smartphone className="w-4 h-4 text-emerald-300 shrink-0" />
-                      <span className="text-sm font-bold text-slate-50 truncate">{p.deviceName}</span>
-                    </div>
-                    <span className="rounded-lg bg-emerald-500 px-3 py-1 text-xs font-bold text-slate-950 shrink-0">
-                      {sharedList.length > 0 ? 'পাঠান' : 'যুক্ত হোন'}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
+            <div className="flex flex-wrap items-center justify-center gap-4 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowBrowserQr((v) => !v)}
+                className="text-xs font-medium text-cyan-300 hover:text-cyan-200 inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <QrCode className="w-3.5 h-3.5" />
+                {showBrowserQr ? 'হটস্পট QR দেখুন' : 'অ্যাপ ছাড়া নিতে ব্রাউজার QR'}
+              </button>
+              <button
+                type="button"
+                onClick={handleOpenRadar}
+                className="text-xs font-medium text-slate-400 hover:text-emerald-300 inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Radar className="w-3.5 h-3.5" /> রাডার
+              </button>
+            </div>
           </section>
 
-          <button
-            type="button"
-            onClick={() => {
-              setStage('studio');
-              setCategory('apps');
-            }}
-            className="w-full min-h-[52px] rounded-2xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-sm sm:text-base inline-flex items-center justify-center gap-2 cursor-pointer"
-          >
-            অ্যাপ (APK) ও ফাইল বাছাই করুন →
-          </button>
+          {receivedList.length > 0 && (
+            <div className="rounded-2xl border border-emerald-500/35 bg-[#0C121B] p-4 space-y-2">
+              <div className="text-xs font-bold text-emerald-400">প্রাপ্ত ফাইল ({receivedList.length})</div>
+              {receivedList.map((rf, i) => (
+                <div key={`${rf.name}-${i}`} className="flex items-center justify-between gap-2 text-xs py-1.5 border-t border-slate-800/60 first:border-0">
+                  <span className="text-slate-100 truncate">{rf.name}</span>
+                  <span className="font-mono text-[10px] text-slate-400 shrink-0">{formatBytes(rf.sizeBytes)}</span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
-      {/* ========== CONNECT RECEIVE: CLEAN RADAR ========== */}
-      {stage === 'connect_receive' && (
-        <section className="rounded-3xl border border-slate-800 bg-[#0C121B] p-6 space-y-5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-bold text-slate-50 flex items-center gap-2">
-              <Radar className="w-4 h-4 text-emerald-400 animate-pulse" />
-              প্রেরক খোঁজা হচ্ছে
-            </span>
-            <button
-              type="button"
-              onClick={handleStartReceive}
-              className="text-xs text-emerald-300 hover:text-emerald-200 inline-flex items-center gap-1 cursor-pointer"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${status.scanningRadar ? 'animate-spin' : ''}`} />
-              স্ক্যান
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setScannerOpen(true)}
-            className="w-full min-h-[48px] rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm inline-flex items-center justify-center gap-2 cursor-pointer shadow-[0_0_24px_rgba(16,185,129,0.22)] transition-colors"
-          >
-            <Camera className="w-4 h-4 stroke-[2.4]" />
-            ক্যামেরা দিয়ে প্রেরকের QR স্ক্যান করুন
-          </button>
-
-          {(hotspot?.joining || hotspot?.joinStatus) && (
+      {/* ========== SEND STUDIO: PICK FILES FIRST → STICKY "পাঠান" → CAMERA QR SCAN ========== */}
+      {stage === 'send_studio' && (
+        <div className="space-y-4">
+          {/* Connection status bar */}
+          {(activePeer || hotspot?.joining || hotspot?.joinStatus) && (
             <div
-              className={`rounded-xl border px-3.5 py-2.5 text-xs font-medium text-center ${
-                hotspot?.joining
-                  ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-200 animate-pulse'
-                  : hotspot?.joinStatus?.includes('যায়নি') || hotspot?.joinStatus?.includes('সমস্যা')
-                    ? 'border-rose-500/40 bg-rose-500/10 text-rose-200'
-                    : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+              className={`flex items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-xs ${
+                activePeer
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                  : hotspot?.joining
+                    ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-200 animate-pulse'
+                    : hotspot?.joinStatus?.includes('যায়নি') || hotspot?.joinStatus?.includes('সমস্যা')
+                      ? 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+                      : 'border-cyan-500/35 bg-cyan-500/10 text-cyan-200'
               }`}
             >
-              {hotspot?.joinStatus || 'হটস্পটে যুক্ত হচ্ছে...'}
-            </div>
-          )}
-
-          <div className="flex justify-center">
-            <div className="relative w-[228px] h-[228px]">
-              <svg viewBox="0 0 220 220" className="w-full h-full">
-                <defs>
-                  <radialGradient id="pkRecSonar2" cx="50%" cy="50%" r="50%">
-                    <stop offset="0%" stopColor="rgba(16,185,129,0.16)" />
-                    <stop offset="100%" stopColor="rgba(6,10,16,0.9)" />
-                  </radialGradient>
-                  <linearGradient id="pkRecWedge2" x1="0%" y1="0%" x2="100%" y2="0%">
-                    <stop offset="0%" stopColor="rgba(16,185,129,0)" />
-                    <stop offset="100%" stopColor="rgba(16,185,129,0.45)" />
-                  </linearGradient>
-                </defs>
-                <circle cx="110" cy="110" r="102" fill="url(#pkRecSonar2)" stroke="rgba(30,41,59,0.9)" />
-                <circle cx="110" cy="110" r="78" fill="none" stroke="rgba(16,185,129,0.2)" strokeDasharray="3 4" />
-                <circle cx="110" cy="110" r="54" fill="none" stroke="rgba(16,185,129,0.24)" />
-                <circle cx="110" cy="110" r="30" fill="none" stroke="rgba(16,185,129,0.3)" />
-                <g>
-                  <path d="M110,110 L110,10 A100,100 0 0,1 180,39 Z" fill="url(#pkRecWedge2)" />
-                  <line x1="110" y1="110" x2="110" y2="10" stroke="rgba(16,185,129,0.9)" strokeWidth="1.5" />
-                  <animateTransform attributeName="transform" type="rotate" from="0 110 110" to="360 110 110" dur="2.6s" repeatCount="indefinite" />
-                </g>
-                <circle cx="110" cy="110" r="16" fill="#0C121B" stroke="#10B981" strokeWidth="2" />
-                <text x="110" y="114" textAnchor="middle" fill="#E2E8F0" fontSize="8.5" fontFamily="monospace" fontWeight="700">আমি</text>
-              </svg>
-
-              {filteredPeers.map((peer, idx) => {
-                const pos = deterministicNodePosition(peer, idx, filteredPeers.length);
-                return (
-                  <button
-                    key={peer.deviceId}
-                    type="button"
-                    onClick={() => handleConnectPeer(peer, true)}
-                    style={{ left: `${(pos.x / 220) * 100}%`, top: `${(pos.y / 220) * 100}%` }}
-                    className="-translate-x-1/2 -translate-y-1/2 absolute flex flex-col items-center gap-0.5 cursor-pointer"
-                  >
-                    <span className="w-10 h-10 rounded-full bg-emerald-500 text-slate-950 border-2 border-emerald-200 flex items-center justify-center shadow-lg">
-                      <Smartphone className="w-4 h-4" />
-                    </span>
-                    <span className="max-w-[82px] truncate rounded bg-[#060A10]/95 px-1.5 py-0.5 text-[9px] font-bold text-emerald-200">
-                      {peer.deviceName}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="flex gap-2">
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={radarSearch}
-                onChange={(e) => setRadarSearch(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && queryIsIp && handleDirectIpConnect()}
-                placeholder="নাম, PK-আইডি বা IP লিখুন"
-                className="w-full min-h-[40px] rounded-xl border border-slate-700 bg-[#070C14] pl-9 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-400"
-              />
-            </div>
-            {queryIsIp && (
-              <button
-                type="button"
-                onClick={handleDirectIpConnect}
-                disabled={connectingIp}
-                className="min-h-[40px] rounded-xl bg-emerald-500 px-4 text-xs font-bold text-slate-950 cursor-pointer"
-              >
-                {connectingIp ? '...' : 'যুক্ত হোন'}
-              </button>
-            )}
-          </div>
-
-          {filteredPeers.length > 0 ? (
-            <div className="space-y-2">
-              {filteredPeers.map((p) => (
-                <button
-                  key={p.deviceId}
-                  type="button"
-                  onClick={() => handleConnectPeer(p, true)}
-                  className="w-full rounded-xl border border-emerald-500/45 bg-emerald-500/10 hover:bg-emerald-500/20 px-4 py-3 flex items-center justify-between gap-2 cursor-pointer"
-                >
-                  <div className="text-left min-w-0">
-                    <div className="text-sm font-bold text-slate-50 truncate">{p.deviceName}</div>
-                    <div className="font-mono text-[11px] text-emerald-300">PK-{p.code}</div>
-                  </div>
-                  <span className="rounded-lg bg-emerald-500 px-3 py-1 text-xs font-bold text-slate-950">যুক্ত হোন</span>
-                </button>
-              ))}
-            </div>
-          ) : (
-            isNative &&
-            Boolean(hotspot?.joinStatus && (hotspot.joinStatus.includes('যায়নি') || hotspot.joinStatus.includes('সমস্যা'))) && (
-              <button
-                type="button"
-                onClick={() => openNativeWifiSettings()}
-                className="w-full min-h-[38px] rounded-xl border border-slate-700 hover:border-emerald-500/40 text-xs text-slate-400 hover:text-slate-200 inline-flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Wifi className="w-3.5 h-3.5 text-emerald-400" />
-                ম্যানুয়ালি হটস্পটে যুক্ত হতে সেটিংস খুলুন
-              </button>
-            )
-          )}
-        </section>
-      )}
-
-      {/* ========== STUDIO: CLEAN APPS (REAL ICONS) & MEDIA PICKER ========== */}
-      {stage === 'studio' && (
-        <div className="space-y-4">
-          {connectedPeer && (
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-2.5 text-xs">
-              <span className="font-semibold text-emerald-200 flex items-center gap-1.5 truncate">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                যুক্ত: {connectedPeer.deviceName}
+              <span className="font-semibold flex items-center gap-1.5 truncate">
+                {activePeer ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <Radio className="w-4 h-4 shrink-0" />}
+                {activePeer ? `যুক্ত: ${activePeer.deviceName}` : hotspot?.joinStatus || 'রিসিভারের হটস্পটে যুক্ত হচ্ছে...'}
               </span>
-              <button
-                type="button"
-                onClick={() => setStage('connect_send')}
-                className="text-cyan-300 underline cursor-pointer shrink-0"
-              >
-                QR দেখুন
-              </button>
+              {!activePeer && (
+                <button
+                  type="button"
+                  onClick={() => setScannerOpen(true)}
+                  className="text-cyan-300 underline cursor-pointer shrink-0 inline-flex items-center gap-1"
+                >
+                  <Camera className="w-3.5 h-3.5" /> স্ক্যান
+                </button>
+              )}
             </div>
           )}
 
           {/* Clean Underline Category Tabs */}
-          <div className="flex items-center gap-4 border-b border-slate-800 overflow-x-auto">
-            {[
-              { id: 'apps' as StudioCategory, label: 'অ্যাপস' },
-              { id: 'photos' as StudioCategory, label: 'ছবি' },
-              { id: 'videos' as StudioCategory, label: 'ভিডিও' },
-              { id: 'audio' as StudioCategory, label: 'অডিও' },
-              { id: 'files' as StudioCategory, label: 'ফাইল' },
-              ...(connectedPeer ? [{ id: 'peer_files' as StudioCategory, label: 'প্রাপ্ত' }] : []),
-            ].map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => {
-                  setCategory(t.id);
-                  if (t.id === 'peer_files' && connectedPeer) handleLoadPeerFiles(connectedPeer);
-                }}
-                className={`pb-2.5 text-sm font-semibold whitespace-nowrap border-b-2 transition-colors cursor-pointer shrink-0 ${
-                  category === t.id
-                    ? 'text-cyan-300 border-cyan-400'
-                    : 'text-slate-400 border-transparent hover:text-slate-200'
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
+          <div className="flex items-center justify-between gap-3 border-b border-slate-800">
+            <div className="flex items-center gap-4 overflow-x-auto">
+              {[
+                { id: 'apps' as StudioCategory, label: 'অ্যাপস' },
+                { id: 'photos' as StudioCategory, label: 'ছবি' },
+                { id: 'videos' as StudioCategory, label: 'ভিডিও' },
+                { id: 'audio' as StudioCategory, label: 'অডিও' },
+                { id: 'files' as StudioCategory, label: 'ফাইল' },
+                ...(activePeer ? [{ id: 'peer_files' as StudioCategory, label: 'প্রাপ্ত' }] : []),
+              ].map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => {
+                    setCategory(t.id);
+                    if (t.id === 'peer_files' && activePeer) handleLoadPeerFiles(activePeer);
+                  }}
+                  className={`pb-2.5 text-sm font-semibold whitespace-nowrap border-b-2 transition-colors cursor-pointer shrink-0 ${
+                    category === t.id
+                      ? 'text-cyan-300 border-cyan-400'
+                      : 'text-slate-400 border-transparent hover:text-slate-200'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={handleOpenRadar}
+              className="pb-2 text-[11px] font-medium text-slate-400 hover:text-emerald-300 inline-flex items-center gap-1 cursor-pointer shrink-0"
+            >
+              <Radar className="w-3.5 h-3.5" /> রাডার
+            </button>
           </div>
 
           {/* APPS GRID WITH REAL ORIGINAL APP ICONS */}
@@ -1102,7 +1014,7 @@ export function QuickShareView() {
                 </button>
               </div>
 
-              <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2.5 max-h-[410px] overflow-y-auto pr-0.5">
+              <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2.5 pb-4">
                 {filteredApps.map((app) => {
                   const checked = selectedPackageSet.has(app.packageName);
                   const iconSrc = app.icon || (app.isSelf ? appIconMark : '');
@@ -1150,7 +1062,7 @@ export function QuickShareView() {
 
           {/* PHOTOS / VIDEOS / AUDIO / FILES */}
           {(category === 'photos' || category === 'videos' || category === 'audio' || category === 'files') && (
-            <div className="space-y-3">
+            <div className="space-y-3 pb-4">
               <button
                 type="button"
                 onClick={() =>
@@ -1208,20 +1120,20 @@ export function QuickShareView() {
           )}
 
           {/* PEER FILES */}
-          {category === 'peer_files' && connectedPeer && (
-            <div className="rounded-2xl border border-slate-800 bg-[#0C121B] p-4 space-y-3">
+          {category === 'peer_files' && activePeer && (
+            <div className="rounded-2xl border border-slate-800 bg-[#0C121B] p-4 space-y-3 pb-4">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-200">{connectedPeer.deviceName}-এর ফাইল</span>
+                <span className="text-xs font-semibold text-slate-200">{activePeer.deviceName}-এর ফাইল</span>
                 <button
                   type="button"
-                  onClick={() => handleLoadPeerFiles(connectedPeer)}
+                  onClick={() => handleLoadPeerFiles(activePeer)}
                   className="text-xs text-cyan-300 inline-flex items-center gap-1 cursor-pointer"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${loadingPeerFiles ? 'animate-spin' : ''}`} /> রিফ্রেশ
                 </button>
               </div>
               {peerFiles.length === 0 ? (
-                <div className="py-8 text-center text-xs text-slate-500">এখনো কোনো ফাইল পাঠানো হয়নি</div>
+                <div className="py-8 text-center text-xs text-slate-500">এখনো কোনো ফাইল দেওয়া হয়নি</div>
               ) : (
                 <div className="divide-y divide-slate-800">
                   {peerFiles.map((pf) => (
@@ -1232,7 +1144,7 @@ export function QuickShareView() {
                       </div>
                       <button
                         type="button"
-                        onClick={() => pullNativeFileFromPeer(connectedPeer.url, pf.id, pf.name)}
+                        onClick={() => pullNativeFileFromPeer(activePeer.url, pf.id, pf.name)}
                         className="rounded-lg bg-emerald-500 px-3 py-1 text-xs font-bold text-slate-950 cursor-pointer"
                       >
                         নিন
@@ -1244,19 +1156,17 @@ export function QuickShareView() {
             </div>
           )}
 
-          {/* Sticky Bottom Send Action Bar (always visible after selecting files) */}
-          <div className="sticky bottom-3 z-30 rounded-2xl border border-cyan-500/50 bg-[#0A131E]/95 backdrop-blur-md px-4 py-3 flex items-center justify-between gap-3 shadow-[0_12px_32px_rgba(0,0,0,0.7)]">
+          {/* Sticky Bottom Send Action Bar — ALWAYS visible after selecting files */}
+          <div className="sticky bottom-3 z-30 rounded-2xl border border-cyan-500/55 bg-[#0A131E]/95 backdrop-blur-md px-4 py-3 flex items-center justify-between gap-3 shadow-[0_12px_32px_rgba(0,0,0,0.72)]">
             <div className="min-w-0">
               <div className="text-xs font-semibold text-slate-100 truncate">
                 {sharedList.length}টি বাছাই · <span className="font-mono text-cyan-300">{formatBytes(totalSelectedBytes)}</span>
               </div>
               <div className="text-[10px] truncate mt-0.5">
-                {connectedPeer || peers.length > 0 ? (
-                  <span className="text-emerald-400">
-                    যুক্ত: {(connectedPeer || peers[0]).deviceName}
-                  </span>
+                {activePeer ? (
+                  <span className="text-emerald-400">যুক্ত: {activePeer.deviceName}</span>
                 ) : (
-                  <span className="text-slate-400">পাঠাতে ক্লিক করলে হটস্পট QR দেখাবে</span>
+                  <span className="text-slate-400">চাপলে রিসিভারের QR স্ক্যানার খুলবে</span>
                 )}
               </div>
             </div>
@@ -1281,9 +1191,9 @@ export function QuickShareView() {
                 type="button"
                 onClick={handleSendNow}
                 disabled={Boolean(transfer?.active) || sharedList.length === 0}
-                className="min-h-[44px] rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-45 px-6 text-sm font-bold text-slate-950 inline-flex items-center gap-1.5 cursor-pointer shadow-[0_0_20px_rgba(34,211,238,0.28)]"
+                className="min-h-[44px] rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-45 px-6 text-sm font-bold text-slate-950 inline-flex items-center gap-1.5 cursor-pointer shadow-[0_0_22px_rgba(34,211,238,0.3)]"
               >
-                <Send className="w-4 h-4" />
+                {activePeer ? <Send className="w-4 h-4" /> : <Camera className="w-4 h-4" />}
                 পাঠান
               </button>
             </div>
@@ -1291,10 +1201,131 @@ export function QuickShareView() {
         </div>
       )}
 
+      {/* ========== OPTIONAL RADAR (same Wi-Fi / manual IP fallback) ========== */}
+      {stage === 'radar' && (
+        <section className="rounded-3xl border border-slate-800 bg-[#0C121B] p-6 space-y-5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-sm font-bold text-slate-50 flex items-center gap-2">
+              <Radar className="w-4 h-4 text-emerald-400 animate-pulse" />
+              রাডারে ডিভাইস খোঁজা হচ্ছে
+            </span>
+            <button
+              type="button"
+              onClick={handleOpenRadar}
+              className="text-xs text-emerald-300 hover:text-emerald-200 inline-flex items-center gap-1 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${status.scanningRadar ? 'animate-spin' : ''}`} />
+              স্ক্যান
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setScannerOpen(true)}
+            className="w-full min-h-[46px] rounded-2xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-sm inline-flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <Camera className="w-4 h-4" />
+            ক্যামেরা দিয়ে রিসিভারের QR স্ক্যান করুন
+          </button>
+
+          <div className="flex justify-center">
+            <div className="relative w-[220px] h-[220px]">
+              <svg viewBox="0 0 220 220" className="w-full h-full">
+                <defs>
+                  <radialGradient id="pkRecSonar3" cx="50%" cy="50%" r="50%">
+                    <stop offset="0%" stopColor="rgba(16,185,129,0.16)" />
+                    <stop offset="100%" stopColor="rgba(6,10,16,0.9)" />
+                  </radialGradient>
+                  <linearGradient id="pkRecWedge3" x1="0%" y1="0%" x2="100%" y2="0%">
+                    <stop offset="0%" stopColor="rgba(16,185,129,0)" />
+                    <stop offset="100%" stopColor="rgba(16,185,129,0.45)" />
+                  </linearGradient>
+                </defs>
+                <circle cx="110" cy="110" r="102" fill="url(#pkRecSonar3)" stroke="rgba(30,41,59,0.9)" />
+                <circle cx="110" cy="110" r="78" fill="none" stroke="rgba(16,185,129,0.2)" strokeDasharray="3 4" />
+                <circle cx="110" cy="110" r="54" fill="none" stroke="rgba(16,185,129,0.24)" />
+                <circle cx="110" cy="110" r="30" fill="none" stroke="rgba(16,185,129,0.3)" />
+                <g>
+                  <path d="M110,110 L110,10 A100,100 0 0,1 180,39 Z" fill="url(#pkRecWedge3)" />
+                  <line x1="110" y1="110" x2="110" y2="10" stroke="rgba(16,185,129,0.9)" strokeWidth="1.5" />
+                  <animateTransform attributeName="transform" type="rotate" from="0 110 110" to="360 110 110" dur="2.6s" repeatCount="indefinite" />
+                </g>
+                <circle cx="110" cy="110" r="16" fill="#0C121B" stroke="#10B981" strokeWidth="2" />
+                <text x="110" y="114" textAnchor="middle" fill="#E2E8F0" fontSize="8.5" fontFamily="monospace" fontWeight="700">আমি</text>
+              </svg>
+
+              {filteredPeers.map((peer, idx) => {
+                const pos = deterministicNodePosition(peer, idx, filteredPeers.length);
+                return (
+                  <button
+                    key={peer.deviceId}
+                    type="button"
+                    onClick={() => handleConnectPeer(peer, false)}
+                    style={{ left: `${(pos.x / 220) * 100}%`, top: `${(pos.y / 220) * 100}%` }}
+                    className="-translate-x-1/2 -translate-y-1/2 absolute flex flex-col items-center gap-0.5 cursor-pointer"
+                  >
+                    <span className="w-10 h-10 rounded-full bg-emerald-500 text-slate-950 border-2 border-emerald-200 flex items-center justify-center shadow-lg">
+                      <Smartphone className="w-4 h-4" />
+                    </span>
+                    <span className="max-w-[82px] truncate rounded bg-[#060A10]/95 px-1.5 py-0.5 text-[9px] font-bold text-emerald-200">
+                      {peer.deviceName}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex gap-2">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={radarSearch}
+                onChange={(e) => setRadarSearch(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && queryIsIp && handleDirectIpConnect()}
+                placeholder="নাম, PK-আইডি বা IP লিখুন"
+                className="w-full min-h-[40px] rounded-xl border border-slate-700 bg-[#070C14] pl-9 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-400"
+              />
+            </div>
+            {queryIsIp && (
+              <button
+                type="button"
+                onClick={handleDirectIpConnect}
+                disabled={connectingIp}
+                className="min-h-[40px] rounded-xl bg-emerald-500 px-4 text-xs font-bold text-slate-950 cursor-pointer"
+              >
+                {connectingIp ? '...' : 'যুক্ত হোন'}
+              </button>
+            )}
+          </div>
+
+          {filteredPeers.length > 0 && (
+            <div className="space-y-2">
+              {filteredPeers.map((p) => (
+                <button
+                  key={p.deviceId}
+                  type="button"
+                  onClick={() => handleConnectPeer(p, false)}
+                  className="w-full rounded-xl border border-emerald-500/45 bg-emerald-500/10 hover:bg-emerald-500/20 px-4 py-3 flex items-center justify-between gap-2 cursor-pointer"
+                >
+                  <div className="text-left min-w-0">
+                    <div className="text-sm font-bold text-slate-50 truncate">{p.deviceName}</div>
+                    <div className="font-mono text-[11px] text-emerald-300">PK-{p.code}</div>
+                  </div>
+                  <span className="rounded-lg bg-emerald-500 px-3 py-1 text-xs font-bold text-slate-950">যুক্ত হোন</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
       <QrScannerModal
         open={scannerOpen}
         onClose={() => setScannerOpen(false)}
         onDetected={handleQrDetected}
+        title="রিসিভারের QR কোড স্ক্যান করুন"
       />
     </div>
   );

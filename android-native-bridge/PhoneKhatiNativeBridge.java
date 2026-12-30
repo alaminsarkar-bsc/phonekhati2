@@ -1412,4 +1412,32 @@ public class PhoneKhatiNativeBridge implements TextToSpeech.OnInitListener {
         }
         return true;
     }
+
+    @JavascriptInterface
+    public boolean connectToHotspotWifiAndSend(String ssid, String password, boolean autoSend) {
+        return shareServer != null && shareServer.connectToHotspotWifiAndSend(ssid, password, autoSend);
+    }
+
+    @JavascriptInterface
+    public boolean requestAllSharePermissions() {
+        if (context instanceof MainActivity) {
+            return ((MainActivity) context).requestAllSharePermissions();
+        }
+        return true;
+    }
+
+    @JavascriptInterface
+    public int getMissingPermissionsCount() {
+        if (context instanceof MainActivity) {
+            return ((MainActivity) context).getMissingPermissionsCount();
+        }
+        return 0;
+    }
+
+    @JavascriptInterface
+    public void setKeepScreenOn(boolean keepOn) {
+        if (context instanceof MainActivity) {
+            ((MainActivity) context).setKeepScreenOn(keepOn);
+        }
+    }
 }

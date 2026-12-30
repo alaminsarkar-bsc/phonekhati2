@@ -252,6 +252,10 @@ interface PhoneKhatiNativeGlobal {
   connectToHotspotWifi?: (ssid: string, password: string) => boolean;
   disconnectJoinedHotspot?: () => void;
   requestCameraPermission?: () => boolean;
+  connectToHotspotWifiAndSend?: (ssid: string, password: string, autoSend: boolean) => boolean;
+  requestAllSharePermissions?: () => boolean;
+  getMissingPermissionsCount?: () => number;
+  setKeepScreenOn?: (keepOn: boolean) => void;
   speak?: (text: string) => void;
   stopSpeak?: () => void;
   savePngReport?: (dataUrl: string, fileName: string) => boolean;
@@ -767,4 +771,48 @@ export function requestNativeCameraPermission(): boolean {
     }
   }
   return true;
+}
+
+export function connectNativeToHotspotAndSend(ssid: string, password: string, autoSend: boolean): boolean {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.connectToHotspotWifiAndSend === 'function') {
+    try {
+      return Boolean(window.PhoneKhatiNative.connectToHotspotWifiAndSend(ssid, password, autoSend));
+    } catch {
+      return false;
+    }
+  }
+  return connectNativeToHotspot(ssid, password);
+}
+
+export function requestNativeAllSharePermissions(): boolean {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.requestAllSharePermissions === 'function') {
+    try {
+      return Boolean(window.PhoneKhatiNative.requestAllSharePermissions());
+    } catch {
+      return true;
+    }
+  }
+  return true;
+}
+
+export function getNativeMissingPermissionsCount(): number {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.getMissingPermissionsCount === 'function') {
+    try {
+      const n = Number(window.PhoneKhatiNative.getMissingPermissionsCount());
+      return Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0;
+    } catch {
+      return 0;
+    }
+  }
+  return 0;
+}
+
+export function setNativeKeepScreenOn(keepOn: boolean): void {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.setKeepScreenOn === 'function') {
+    try {
+      window.PhoneKhatiNative.setKeepScreenOn(keepOn);
+    } catch {
+      // ignore
+    }
+  }
 }

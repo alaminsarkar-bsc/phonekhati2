@@ -31,6 +31,7 @@ import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.util.Base64;
@@ -78,6 +79,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Ad-free, dual-protocol offline LAN file sharing server for PhoneKhati (SHAREit alternative).
@@ -227,10 +229,13 @@ public class PhoneKhatiShareServer {
     private ServerSocket serverSocket;
     private DatagramSocket discoverySocket;
     private WifiManager.MulticastLock multicastLock;
+    private WifiManager.WifiLock wifiLock;
+    private PowerManager.WakeLock wakeLock;
     private ExecutorService pool;
     private Thread acceptThread;
     private Thread beaconThread;
     private Thread listenThread;
+    private Thread keepAliveThread;
 
     public PhoneKhatiShareServer(Context context) {
         this.context = context;
@@ -302,9 +307,10 @@ public class PhoneKhatiShareServer {
         this.running = true;
         this.pool = Executors.newCachedThreadPool();
 
-        acquireMulticastLock();
+        acquireLocks();
         startAcceptLoop();
         startRadarThreads();
+        startKeepAliveThread();
         // Trigger one immediate active subnet sweep in case UDP broadcast is blocked on hotspot/router
         scanNearbyPeers();
         return true;
@@ -313,6 +319,7 @@ public class PhoneKhatiShareServer {
     public synchronized void stop() {
         running = false;
         scanningRadar.set(false);
+        pendingAutoSend = false;
         try {
             if (serverSocket != null) serverSocket.close();
         } catch (Exception ignored) {}
@@ -324,7 +331,7 @@ public class PhoneKhatiShareServer {
         } catch (Exception ignored) {}
         discoverySocket = null;
 
-        releaseMulticastLock();
+        releaseLocks();
         peers.clear();
 
         if (pool != null) {
@@ -333,24 +340,77 @@ public class PhoneKhatiShareServer {
         }
     }
 
-    private void acquireMulticastLock() {
+    private void acquireLocks() {
         try {
             WifiManager wm = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
             if (wm != null) {
-                multicastLock = wm.createMulticastLock("PhoneKhatiRadar");
-                multicastLock.setReferenceCounted(false);
-                multicastLock.acquire();
+                if (multicastLock == null) {
+                    multicastLock = wm.createMulticastLock("PhoneKhatiRadar");
+                    multicastLock.setReferenceCounted(false);
+                }
+                if (!multicastLock.isHeld()) multicastLock.acquire();
+
+                if (wifiLock == null) {
+                    int mode = WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        mode = WifiManager.WIFI_MODE_FULL_LOW_LATENCY;
+                    }
+                    wifiLock = wm.createWifiLock(mode, "PhoneKhatiWifi");
+                    wifiLock.setReferenceCounted(false);
+                }
+                if (!wifiLock.isHeld()) wifiLock.acquire();
+            }
+        } catch (Exception ignored) {}
+        try {
+            PowerManager pm = (PowerManager) context.getApplicationContext().getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                if (wakeLock == null) {
+                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PhoneKhati:TransferWake");
+                    wakeLock.setReferenceCounted(false);
+                }
+                if (!wakeLock.isHeld()) wakeLock.acquire(15 * 60 * 1000L);
             }
         } catch (Exception ignored) {}
     }
 
-    private void releaseMulticastLock() {
+    private void releaseLocks() {
         try {
-            if (multicastLock != null && multicastLock.isHeld()) {
-                multicastLock.release();
-            }
+            if (multicastLock != null && multicastLock.isHeld()) multicastLock.release();
         } catch (Exception ignored) {}
         multicastLock = null;
+        try {
+            if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
+        } catch (Exception ignored) {}
+        wifiLock = null;
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        } catch (Exception ignored) {}
+        wakeLock = null;
+    }
+
+    private void startKeepAliveThread() {
+        keepAliveThread = new Thread(() -> {
+            while (running) {
+                try {
+                    Thread.sleep(4000);
+                    if (!running) break;
+                    String url = lastPeerUrl;
+                    String ip = lastPeerIp;
+                    if (url != null && !url.isEmpty() && ip != null && !ip.isEmpty() && !directActive.get()) {
+                        int p = 8787;
+                        int lastColon = url.lastIndexOf(':');
+                        if (lastColon > 6) {
+                            try { p = Integer.parseInt(url.substring(lastColon + 1)); } catch (Exception ignored) {}
+                        }
+                        probePeer(ip, p, "direct");
+                    }
+                } catch (InterruptedException ignored) {
+                    break;
+                } catch (Exception ignored) {}
+            }
+        }, "pk-keepalive");
+        keepAliveThread.setDaemon(true);
+        keepAliveThread.start();
     }
 
     private void startAcceptLoop() {
@@ -845,7 +905,24 @@ public class PhoneKhatiShareServer {
                     SharedEntry entry = queue.get(i);
                     directLabel = entry.name;
                     directProgressPct = 0;
-                    streamSingleFileToPeer(base, entry);
+                    Exception lastErr = null;
+                    boolean sentOk = false;
+                    for (int attempt = 1; attempt <= 3; attempt++) {
+                        try {
+                            streamSingleFileToPeer(base, entry);
+                            sentOk = true;
+                            break;
+                        } catch (Exception ex) {
+                            lastErr = ex;
+                            if (attempt < 3) {
+                                directLabel = entry.name + " (আবার চেষ্টা " + (attempt + 1) + "/3)";
+                                try { Thread.sleep(800); } catch (InterruptedException ignored) { break; }
+                            }
+                        }
+                    }
+                    if (!sentOk) {
+                        throw (lastErr != null ? lastErr : new Exception("ফাইল পাঠানো যায়নি"));
+                    }
                     directDoneFiles = i + 1;
                     directProgressPct = 100;
                 }
@@ -1267,20 +1344,20 @@ public class PhoneKhatiShareServer {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                                 SoftApConfiguration cfg = reservation.getSoftApConfiguration();
                                 if (cfg != null) {
-                                    hotspotSsid = cfg.getSsid() != null ? cfg.getSsid() : "";
-                                    hotspotPassword = cfg.getPassphrase() != null ? cfg.getPassphrase() : "";
+                                    hotspotSsid = stripQuotes(cfg.getSsid());
+                                    hotspotPassword = stripQuotes(cfg.getPassphrase());
                                 }
                             } else {
                                 @SuppressWarnings("deprecation")
                                 WifiConfiguration cfg = reservation.getWifiConfiguration();
                                 if (cfg != null) {
-                                    hotspotSsid = cfg.SSID != null ? cfg.SSID : "";
-                                    hotspotPassword = cfg.preSharedKey != null ? cfg.preSharedKey : "";
+                                    hotspotSsid = stripQuotes(cfg.SSID);
+                                    hotspotPassword = stripQuotes(cfg.preSharedKey);
                                 }
                             }
                         } catch (Exception ignored) {}
                         start();
-                        toast("অফলাইন হটস্পট চালু হয়েছে: " + hotspotSsid);
+                        toast("হটস্পট চালু — প্রেরক QR স্ক্যান করলেই ফাইল আসবে");
                         mainHandler.postDelayed(() -> scanNearbyPeers(), 800);
                     }
 
@@ -1336,60 +1413,108 @@ public class PhoneKhatiShareServer {
         hotspotReservation = null;
     }
 
+    private String stripQuotes(String value) {
+        if (value == null) return "";
+        String s = value.trim();
+        if (s.length() >= 2 && s.startsWith("\"") && s.endsWith("\"")) {
+            s = s.substring(1, s.length() - 1);
+        }
+        return s;
+    }
+
     private volatile ConnectivityManager.NetworkCallback hotspotJoinCallback = null;
     private volatile Network joinedHotspotNetwork = null;
     private volatile boolean joiningHotspot = false;
+    private volatile boolean pendingAutoSend = false;
     private volatile String joinStatus = "";
 
     private void discoverAndHandshakeGateway(final Network network, final String ssidLabel) {
         Thread t = new Thread(() -> {
-            for (int attempt = 0; attempt < 8; attempt++) {
-                if (joinedHotspotNetwork == null && attempt > 0) return;
+            for (int attempt = 0; attempt < 12; attempt++) {
+                if (joinedHotspotNetwork == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && attempt > 0) {
+                    return;
+                }
                 List<String> gateways = getGatewayCandidates(network);
-                for (String gw : gateways) {
-                    for (int p : PROBE_PORTS) {
-                        if (probePeer(gw, p, "hotspot")) {
-                            String foundUrl = "http://" + gw + ":" + p;
-                            PeerEntry match = null;
-                            for (PeerEntry pe : peers.values()) {
-                                if (gw.equals(pe.ip) && pe.port == p) {
-                                    match = pe;
-                                    break;
+                final AtomicReference<String> matchedIp = new AtomicReference<>(null);
+                final AtomicInteger matchedPort = new AtomicInteger(0);
+                ExecutorService gwPool = Executors.newFixedThreadPool(12);
+                for (final String gw : gateways) {
+                    for (final int p : PROBE_PORTS) {
+                        gwPool.submit(() -> {
+                            if (matchedIp.get() != null) return;
+                            if (probePeer(gw, p, "hotspot")) {
+                                if (matchedIp.compareAndSet(null, gw)) {
+                                    matchedPort.set(p);
                                 }
                             }
-                            if (match != null) {
-                                lastPeerId = match.deviceId;
-                                lastPeerName = match.deviceName;
-                                lastPeerCode = match.code;
-                                lastPeerIp = match.ip;
-                                lastPeerUrl = match.getUrl();
-                                lastPeerAtMs = System.currentTimeMillis();
-                            }
-                            notifyPeerHandshake(foundUrl);
-                            joiningHotspot = false;
-                            joinStatus = "যুক্ত হয়েছে: " + (match != null ? match.deviceName : ssidLabel);
-                            toast("সরাসরি যুক্ত হয়েছে! এখন ফাইল পাঠাতে/নিতে পারেন");
-                            return;
-                        }
+                        });
                     }
                 }
-                try { Thread.sleep(750); } catch (InterruptedException ignored) { return; }
+                gwPool.shutdown();
+                try { gwPool.awaitTermination(1500, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
+                gwPool.shutdownNow();
+
+                String foundIp = matchedIp.get();
+                int foundPort = matchedPort.get();
+                if (foundIp != null && foundPort > 0) {
+                    String foundUrl = "http://" + foundIp + ":" + foundPort;
+                    PeerEntry match = null;
+                    for (PeerEntry pe : peers.values()) {
+                        if (foundIp.equals(pe.ip) && pe.port == foundPort) {
+                            match = pe;
+                            break;
+                        }
+                    }
+                    if (match != null) {
+                        lastPeerId = match.deviceId;
+                        lastPeerName = match.deviceName;
+                        lastPeerCode = match.code;
+                        lastPeerIp = match.ip;
+                        lastPeerUrl = match.getUrl();
+                        lastPeerAtMs = System.currentTimeMillis();
+                    } else {
+                        lastPeerId = foundUrl;
+                        lastPeerName = ssidLabel;
+                        lastPeerCode = "----";
+                        lastPeerIp = foundIp;
+                        lastPeerUrl = foundUrl;
+                        lastPeerAtMs = System.currentTimeMillis();
+                    }
+                    notifyPeerHandshake(foundUrl);
+                    joiningHotspot = false;
+                    joinStatus = "যুক্ত হয়েছে: " + (match != null ? match.deviceName : ssidLabel);
+                    boolean shouldSend = pendingAutoSend && !sharedFiles.isEmpty();
+                    pendingAutoSend = false;
+                    if (shouldSend) {
+                        toast("যুক্ত হয়েছে — ফাইল পাঠানো শুরু হচ্ছে...");
+                        sendSharedFilesToPeer(foundUrl);
+                    } else {
+                        toast("যুক্ত হয়েছে! এখন ফাইল পাঠাতে পারেন");
+                    }
+                    return;
+                }
+                try { Thread.sleep(600); } catch (InterruptedException ignored) { return; }
             }
-            // Fallback full radar sweep if gateway used a custom port/IP
+            // Fallback full radar sweep if receiver uses unusual IP/port
             scanNearbyPeers();
-            joinStatus = "হটস্পটে যুক্ত — রাডারে প্রেরক খোঁজা হচ্ছে...";
+            joinStatus = "হটস্পটে যুক্ত — রিসিভার খোঁজা হচ্ছে...";
         }, "pk-gw-handshake");
         t.setDaemon(true);
         t.start();
     }
 
     public boolean connectToHotspotWifi(final String ssid, final String password) {
+        return connectToHotspotWifiAndSend(ssid, password, false);
+    }
+
+    public boolean connectToHotspotWifiAndSend(final String ssid, final String password, final boolean autoSend) {
         if (ssid == null || ssid.trim().isEmpty()) return false;
-        final String cleanSsid = ssid.trim();
-        final String cleanPass = password != null ? password : "";
+        final String cleanSsid = stripQuotes(ssid);
+        final String cleanPass = stripQuotes(password);
         disconnectJoinedHotspot();
+        pendingAutoSend = autoSend;
         joiningHotspot = true;
-        joinStatus = "হটস্পটে যুক্ত হচ্ছে: " + cleanSsid;
+        joinStatus = "রিসিভারের হটস্পটে যুক্ত হচ্ছে: " + cleanSsid;
         toast(joinStatus);
 
         mainHandler.post(() -> {
@@ -1398,6 +1523,7 @@ public class PhoneKhatiShareServer {
                     ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
                     if (cm == null) {
                         joiningHotspot = false;
+                        pendingAutoSend = false;
                         joinStatus = "সংযোগ করা যায়নি";
                         return;
                     }

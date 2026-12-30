@@ -12,6 +12,7 @@ import android.provider.Settings;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import com.getcapacitor.BridgeActivity;
@@ -79,6 +80,7 @@ public class MainActivity extends BridgeActivity {
     }
 
     public static final int REQ_RECEIVE_PERMS = 4101;
+    public static final int REQ_ALL_SHARE_PERMS = 4103;
 
     private String[] getMissingSharePermissions(boolean includeHotspot) {
         java.util.List<String> list = new java.util.ArrayList<>();
@@ -87,10 +89,22 @@ public class MainActivity extends BridgeActivity {
                 if (checkSelfPermission(Manifest.permission.NEARBY_WIFI_DEVICES) != PackageManager.PERMISSION_GRANTED) {
                     list.add(Manifest.permission.NEARBY_WIFI_DEVICES);
                 }
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
                 if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
                     list.add(Manifest.permission.ACCESS_FINE_LOCATION);
                 }
+                if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                    list.add(Manifest.permission.ACCESS_COARSE_LOCATION);
+                }
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) {
+                list.add(Manifest.permission.BLUETOOTH_SCAN);
+            }
+            if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                list.add(Manifest.permission.BLUETOOTH_CONNECT);
             }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -107,6 +121,11 @@ public class MainActivity extends BridgeActivity {
             if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
                 list.add(Manifest.permission.READ_EXTERNAL_STORAGE);
             }
+            if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+                if (checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+                    list.add(Manifest.permission.WRITE_EXTERNAL_STORAGE);
+                }
+            }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
@@ -114,6 +133,35 @@ public class MainActivity extends BridgeActivity {
             }
         }
         return list.toArray(new String[0]);
+    }
+
+    public int getMissingPermissionsCount() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return 0;
+        return getMissingSharePermissions(true).length;
+    }
+
+    public boolean requestAllSharePermissions() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+        String[] missing = getMissingSharePermissions(true);
+        if (missing.length == 0) return true;
+        runOnUiThread(() -> {
+            try {
+                requestPermissions(missing, REQ_ALL_SHARE_PERMS);
+            } catch (Exception ignored) {}
+        });
+        return false;
+    }
+
+    public void setKeepScreenOn(final boolean keepOn) {
+        runOnUiThread(() -> {
+            try {
+                if (keepOn) {
+                    getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                } else {
+                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                }
+            } catch (Exception ignored) {}
+        });
     }
 
     public void requestHotspotAndStart() {

@@ -62,6 +62,7 @@ jobs:
               "android.permission.RECORD_AUDIO",
               "android.permission.MODIFY_AUDIO_SETTINGS",
               "android.permission.VIBRATE",
+              "android.permission.WAKE_LOCK",
               "android.permission.INTERNET",
               "android.permission.ACCESS_NETWORK_STATE",
               "android.permission.CHANGE_NETWORK_STATE",
@@ -85,6 +86,12 @@ jobs:
             }
             if (!xml.includes("NEARBY_WIFI_DEVICES")) {
               add += `    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" />\n`;
+            }
+            if (!xml.includes("BLUETOOTH_SCAN")) {
+              add += `    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />\n`;
+            }
+            if (!xml.includes("BLUETOOTH_CONNECT")) {
+              add += `    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />\n`;
             }
             if (!xml.includes("READ_EXTERNAL_STORAGE")) {
               add += `    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />\n`;
