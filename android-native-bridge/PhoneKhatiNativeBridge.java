@@ -1375,4 +1375,23 @@ public class PhoneKhatiNativeBridge implements TextToSpeech.OnInitListener {
     public void removeSharedByPackage(String packageName) {
         if (shareServer != null) shareServer.removeSharedByPackage(packageName);
     }
+
+    @JavascriptInterface
+    public String getAppIconDataUrl(String packageName) {
+        return shareServer != null ? shareServer.getAppIconDataUrl(packageName) : "";
+    }
+
+    @JavascriptInterface
+    public boolean startReceiveMode() {
+        if (context instanceof MainActivity) {
+            ((MainActivity) context).requestReceiveAndScan();
+            return true;
+        }
+        if (shareServer != null) {
+            shareServer.start();
+            shareServer.scanNearbyPeers();
+            return true;
+        }
+        return false;
+    }
 }

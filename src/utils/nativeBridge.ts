@@ -179,6 +179,7 @@ export interface InstalledAppInfo {
   sizeBytes: number;
   isSelf: boolean;
   isSystem: boolean;
+  icon?: string;
 }
 
 export interface ShareDirectTransfer {
@@ -244,6 +245,8 @@ interface PhoneKhatiNativeGlobal {
   listInstalledApps?: () => string;
   addInstalledAppApk?: (packageName: string) => boolean;
   removeSharedByPackage?: (packageName: string) => void;
+  getAppIconDataUrl?: (packageName: string) => string;
+  startReceiveMode?: () => boolean;
   speak?: (text: string) => void;
   stopSpeak?: () => void;
   savePngReport?: (dataUrl: string, fileName: string) => boolean;
@@ -705,4 +708,26 @@ export function removeNativeSharedByPackage(packageName: string): void {
       // ignore
     }
   }
+}
+
+export function getNativeAppIconDataUrl(packageName: string): string {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.getAppIconDataUrl === 'function') {
+    try {
+      return window.PhoneKhatiNative.getAppIconDataUrl(packageName) || '';
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
+export function startNativeReceiveMode(): boolean {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.startReceiveMode === 'function') {
+    try {
+      return Boolean(window.PhoneKhatiNative.startReceiveMode());
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }

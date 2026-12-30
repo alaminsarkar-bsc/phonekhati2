@@ -11,6 +11,10 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.net.wifi.SoftApConfiguration;
 import android.net.wifi.WifiConfiguration;
@@ -21,6 +25,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.util.Base64;
 import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -972,6 +977,40 @@ public class PhoneKhatiShareServer {
         }
     }
 
+    private String renderIconDataUrl(Drawable drawable) {
+        if (drawable == null) return "";
+        try {
+            int size = 72;
+            Bitmap bitmap;
+            if (drawable instanceof BitmapDrawable && ((BitmapDrawable) drawable).getBitmap() != null) {
+                Bitmap src = ((BitmapDrawable) drawable).getBitmap();
+                bitmap = Bitmap.createScaledBitmap(src, size, size, true);
+            } else {
+                bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+                Canvas canvas = new Canvas(bitmap);
+                drawable.setBounds(0, 0, size, size);
+                drawable.draw(canvas);
+            }
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            bitmap.compress(Bitmap.CompressFormat.PNG, 90, baos);
+            byte[] bytes = baos.toByteArray();
+            return "data:image/png;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP);
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    public String getAppIconDataUrl(String packageName) {
+        if (packageName == null || packageName.trim().isEmpty()) return "";
+        try {
+            PackageManager pm = context.getPackageManager();
+            Drawable d = pm.getApplicationIcon(packageName.trim());
+            return renderIconDataUrl(d);
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
     public String listInstalledAppsJson() {
         try {
             PackageManager pm = context.getPackageManager();
@@ -988,11 +1027,12 @@ public class PhoneKhatiShareServer {
                         PackageInfo pi = pm.getPackageInfo(selfPkg, 0);
                         JSONObject o = new JSONObject();
                         o.put("packageName", selfPkg);
-                        o.put("appName", "ফোন খাঁটি (PhoneKhati)");
+                        o.put("appName", "ফোন খাঁটি");
                         o.put("versionName", pi != null && pi.versionName != null ? pi.versionName : "1.0");
                         o.put("sizeBytes", apk.length());
                         o.put("isSelf", true);
                         o.put("isSystem", false);
+                        o.put("icon", renderIconDataUrl(pm.getApplicationIcon(selfInfo)));
                         items.add(o);
                         seen.add(selfPkg);
                     }
@@ -1030,6 +1070,11 @@ public class PhoneKhatiShareServer {
                         o.put("sizeBytes", apk.length());
                         o.put("isSelf", false);
                         o.put("isSystem", isSys);
+                        if (!isSys || others.size() < 40) {
+                            o.put("icon", renderIconDataUrl(ri.loadIcon(pm)));
+                        } else {
+                            o.put("icon", "");
+                        }
                         others.add(o);
                     } catch (Exception ignored) {}
                 }

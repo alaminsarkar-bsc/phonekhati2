@@ -77,21 +77,62 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
-    public void requestHotspotAndStart() {
-        runOnUiThread(() -> {
-            if (shareServer == null) return;
+    public static final int REQ_RECEIVE_PERMS = 4101;
+
+    private String[] getMissingSharePermissions(boolean includeHotspot) {
+        java.util.List<String> list = new java.util.ArrayList<>();
+        if (includeHotspot || Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 if (checkSelfPermission(Manifest.permission.NEARBY_WIFI_DEVICES) != PackageManager.PERMISSION_GRANTED) {
-                    requestPermissions(new String[]{Manifest.permission.NEARBY_WIFI_DEVICES}, REQ_HOTSPOT_PERMS);
-                    return;
+                    list.add(Manifest.permission.NEARBY_WIFI_DEVICES);
                 }
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-                    requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION}, REQ_HOTSPOT_PERMS);
-                    return;
+                    list.add(Manifest.permission.ACCESS_FINE_LOCATION);
                 }
             }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) != PackageManager.PERMISSION_GRANTED) {
+                list.add(Manifest.permission.READ_MEDIA_IMAGES);
+            }
+            if (checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) != PackageManager.PERMISSION_GRANTED) {
+                list.add(Manifest.permission.READ_MEDIA_VIDEO);
+            }
+            if (checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                list.add(Manifest.permission.READ_MEDIA_AUDIO);
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+                list.add(Manifest.permission.READ_EXTERNAL_STORAGE);
+            }
+        }
+        return list.toArray(new String[0]);
+    }
+
+    public void requestHotspotAndStart() {
+        runOnUiThread(() -> {
+            if (shareServer == null) return;
+            shareServer.start();
+            String[] missing = getMissingSharePermissions(true);
+            if (missing.length > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                requestPermissions(missing, REQ_HOTSPOT_PERMS);
+                return;
+            }
             shareServer.startLocalHotspot();
+        });
+    }
+
+    public void requestReceiveAndScan() {
+        runOnUiThread(() -> {
+            if (shareServer == null) return;
+            shareServer.start();
+            String[] missing = getMissingSharePermissions(false);
+            if (missing.length > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                requestPermissions(missing, REQ_RECEIVE_PERMS);
+                return;
+            }
+            shareServer.scanNearbyPeers();
         });
     }
 
@@ -124,13 +165,13 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == REQ_HOTSPOT_PERMS && shareServer != null) {
-            boolean granted = grantResults != null && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
-            if (granted) {
-                shareServer.startLocalHotspot();
-            } else {
-                shareServer.start();
-            }
+        if (shareServer == null) return;
+        if (requestCode == REQ_HOTSPOT_PERMS) {
+            shareServer.start();
+            shareServer.startLocalHotspot();
+        } else if (requestCode == REQ_RECEIVE_PERMS) {
+            shareServer.start();
+            shareServer.scanNearbyPeers();
         }
     }
 
