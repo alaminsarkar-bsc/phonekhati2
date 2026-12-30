@@ -19,9 +19,11 @@ import {
   CheckCircle2,
   XCircle,
   HardDrive,
+  Fingerprint,
 } from 'lucide-react';
 import { TestResult } from '../types';
 import { MemoryStorageTest } from './tests/MemoryStorageTest';
+import { FingerprintTesterPanel } from './FingerprintTesterPanel';
 import {
   ChargerTelemetry,
   NetworkLabSnapshot,
@@ -33,7 +35,7 @@ import {
   readSecurityCheck,
 } from '../utils/nativeBridge';
 
-type LabSubTab = 'memory' | 'charger' | 'network' | 'cleaner' | 'security' | 'cpu';
+type LabSubTab = 'memory' | 'fingerprint' | 'charger' | 'network' | 'cleaner' | 'security' | 'cpu';
 
 interface HardwareLabViewProps {
   memoryResult?: TestResult;
@@ -427,6 +429,7 @@ export function HardwareLabView({ memoryResult, onSaveMemory }: HardwareLabViewP
 
   const subTabs: Array<{ id: LabSubTab; label: string; icon: typeof Zap }> = [
     { id: 'memory', label: 'RAM ও স্টোরেজ', icon: HardDrive },
+    { id: 'fingerprint', label: 'ফিঙ্গারপ্রিন্ট', icon: Fingerprint },
     { id: 'charger', label: 'চার্জার (W)', icon: Zap },
     { id: 'network', label: 'নেটওয়ার্ক ও GPS', icon: Wifi },
     { id: 'cleaner', label: 'স্পিকার ও ভাইব্রেশন', icon: Droplets },
@@ -476,6 +479,9 @@ export function HardwareLabView({ memoryResult, onSaveMemory }: HardwareLabViewP
           />
         </section>
       )}
+
+      {/* ================= 0.5. FINGERPRINT & MULTI-TOUCH TEST ================= */}
+      {subTab === 'fingerprint' && <FingerprintTesterPanel />}
 
       {/* ================= 1. CHARGER WATTAGE TEST ================= */}
       {subTab === 'charger' && (

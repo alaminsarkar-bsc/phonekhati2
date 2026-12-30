@@ -110,6 +110,22 @@ export interface SecurityCheckResult {
 
 export type VibrateMode = 'short' | 'double' | 'heavy' | 'pulse' | 'sos' | 'stop';
 
+export interface BiometricStatus {
+  hasFingerprintHardware: boolean;
+  isEnrolled: boolean;
+  hasFaceHardware: boolean;
+  hasIrisHardware: boolean;
+  sdkInt: number;
+  statusText: string;
+}
+
+export interface BiometricEvent {
+  state: 'idle' | 'listening' | 'success' | 'failed' | 'error' | 'cancelled';
+  message: string;
+  latencyMs: number;
+  timestamp: number;
+}
+
 interface PhoneKhatiNativeGlobal {
   getHardwareSnapshot?: () => string;
   runNativeStorageBench?: (sizeMb: number) => string;
@@ -118,6 +134,10 @@ interface PhoneKhatiNativeGlobal {
   getNetworkLabSnapshot?: () => string;
   vibratePattern?: (mode: string) => boolean;
   getSecurityCheck?: () => string;
+  getBiometricStatus?: () => string;
+  triggerFingerprintTest?: () => void;
+  getBiometricLastResult?: () => string;
+  cancelFingerprintTest?: () => void;
   speak?: (text: string) => void;
   stopSpeak?: () => void;
   savePngReport?: (dataUrl: string, fileName: string) => boolean;
@@ -290,4 +310,54 @@ export function readSecurityCheck(): SecurityCheckResult | null {
     }
   }
   return null;
+}
+
+export function readBiometricStatus(): BiometricStatus | null {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.getBiometricStatus === 'function') {
+    try {
+      const raw = window.PhoneKhatiNative.getBiometricStatus();
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as BiometricStatus;
+      return typeof parsed?.hasFingerprintHardware === 'boolean' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function triggerFingerprintTest(): boolean {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.triggerFingerprintTest === 'function') {
+    try {
+      window.PhoneKhatiNative.triggerFingerprintTest();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function readBiometricLastResult(): BiometricEvent | null {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.getBiometricLastResult === 'function') {
+    try {
+      const raw = window.PhoneKhatiNative.getBiometricLastResult();
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as BiometricEvent;
+      return typeof parsed?.state === 'string' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function cancelFingerprintTest(): void {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.cancelFingerprintTest === 'function') {
+    try {
+      window.PhoneKhatiNative.cancelFingerprintTest();
+    } catch {
+      // Safe ignore
+    }
+  }
 }

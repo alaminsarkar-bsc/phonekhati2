@@ -6,13 +6,16 @@ import android.bluetooth.BluetoothManager;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.hardware.Sensor;
 import android.hardware.SensorManager;
+import android.hardware.biometrics.BiometricPrompt;
 import android.hardware.camera2.CameraManager;
+import android.hardware.fingerprint.FingerprintManager;
 import android.location.LocationManager;
 import android.net.ConnectivityManager;
 import android.net.NetworkCapabilities;
@@ -22,6 +25,7 @@ import android.net.wifi.WifiManager;
 import android.nfc.NfcAdapter;
 import android.os.BatteryManager;
 import android.os.Build;
+import android.os.CancellationSignal;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
@@ -67,6 +71,9 @@ public class PhoneKhatiNativeBridge implements TextToSpeech.OnInitListener {
     private TextToSpeech tts;
     private boolean ttsReady = false;
     private String pendingSpeech = null;
+    private volatile String lastBiometricJson = "{\"state\":\"idle\",\"message\":\"\",\"latencyMs\":0,\"timestamp\":0}";
+    private long bioStartMs = 0L;
+    private CancellationSignal bioCancel = null;
 
     public PhoneKhatiNativeBridge(Context context) {
         this.context = context;
@@ -1098,5 +1105,156 @@ public class PhoneKhatiNativeBridge implements TextToSpeech.OnInitListener {
         } catch (Exception e) {
             return "{}";
         }
+    }
+
+    private void setBiometricEvent(String state, String message) {
+        try {
+            long latency = bioStartMs > 0 ? Math.max(0, System.currentTimeMillis() - bioStartMs) : 0;
+            JSONObject obj = new JSONObject();
+            obj.put("state", state);
+            obj.put("message", message != null ? message : "");
+            obj.put("latencyMs", "success".equals(state) ? latency : 0);
+            obj.put("timestamp", System.currentTimeMillis());
+            lastBiometricJson = obj.toString();
+        } catch (Exception ignored) {}
+    }
+
+    @JavascriptInterface
+    public String getBiometricStatus() {
+        try {
+            JSONObject out = new JSONObject();
+            PackageManager pm = context.getPackageManager();
+            boolean hasFpFeature = pm != null && pm.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT);
+            boolean hasFaceFeature = false;
+            boolean hasIrisFeature = false;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && pm != null) {
+                hasFaceFeature = pm.hasSystemFeature(PackageManager.FEATURE_FACE);
+                hasIrisFeature = pm.hasSystemFeature(PackageManager.FEATURE_IRIS);
+            }
+
+            boolean fpHardware = hasFpFeature;
+            boolean fpEnrolled = false;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                try {
+                    FingerprintManager fm = (FingerprintManager) context.getSystemService(Context.FINGERPRINT_SERVICE);
+                    if (fm != null) {
+                        if (fm.isHardwareDetected()) fpHardware = true;
+                        fpEnrolled = fm.hasEnrolledFingerprints();
+                    }
+                } catch (Exception ignored) {}
+            }
+
+            String statusText;
+            if (!fpHardware) {
+                statusText = "এই ডিভাইসে ফিঙ্গারপ্রিন্ট হার্ডওয়্যার শনাক্ত হয়নি";
+            } else if (!fpEnrolled) {
+                statusText = "সেন্সর আছে, তবে ফোনে কোনো ফিঙ্গারপ্রিন্ট সেট করা নেই";
+            } else {
+                statusText = "ফিঙ্গারপ্রিন্ট সেন্সর প্রস্তুত ও সক্রিয়";
+            }
+
+            out.put("hasFingerprintHardware", fpHardware);
+            out.put("isEnrolled", fpEnrolled);
+            out.put("hasFaceHardware", hasFaceFeature);
+            out.put("hasIrisHardware", hasIrisFeature);
+            out.put("sdkInt", Build.VERSION.SDK_INT);
+            out.put("statusText", statusText);
+            return out.toString();
+        } catch (Exception e) {
+            return "{}";
+        }
+    }
+
+    @JavascriptInterface
+    public void triggerFingerprintTest() {
+        mainHandler.post(() -> {
+            try {
+                if (bioCancel != null) {
+                    try { bioCancel.cancel(); } catch (Exception ignored) {}
+                }
+                bioCancel = new CancellationSignal();
+                bioStartMs = System.currentTimeMillis();
+                setBiometricEvent("listening", "ফিঙ্গারপ্রিন্ট সেন্সরে আঙুল দিন...");
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    BiometricPrompt.Builder builder = new BiometricPrompt.Builder(context)
+                        .setTitle("ফোন খাঁটি — ফিঙ্গারপ্রিন্ট টেস্ট")
+                        .setSubtitle("আপনার ফোনের ফিঙ্গারপ্রিন্ট বা বায়োমেট্রিক সেন্সরে আঙুল দিন")
+                        .setNegativeButton("বাতিল", context.getMainExecutor(), new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                setBiometricEvent("cancelled", "ব্যবহারকারী টেস্ট বাতিল করেছেন");
+                            }
+                        });
+                    BiometricPrompt prompt = builder.build();
+                    prompt.authenticate(bioCancel, context.getMainExecutor(), new BiometricPrompt.AuthenticationCallback() {
+                        @Override
+                        public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
+                            setBiometricEvent("success", "ফিঙ্গারপ্রিন্ট সফলভাবে শনাক্ত হয়েছে!");
+                        }
+
+                        @Override
+                        public void onAuthenticationFailed() {
+                            setBiometricEvent("failed", "ফিঙ্গারপ্রিন্ট মেলেনি — আবার চেষ্টা করুন");
+                        }
+
+                        @Override
+                        public void onAuthenticationError(int errorCode, CharSequence errString) {
+                            String msg = errString != null ? errString.toString() : "বায়োমেট্রিক ত্রুটি";
+                            setBiometricEvent("error", msg);
+                        }
+                    });
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    FingerprintManager fm = (FingerprintManager) context.getSystemService(Context.FINGERPRINT_SERVICE);
+                    if (fm == null || !fm.isHardwareDetected()) {
+                        setBiometricEvent("error", "এই ফোনে ফিঙ্গারপ্রিন্ট সেন্সর পাওয়া যায়নি");
+                        return;
+                    }
+                    if (!fm.hasEnrolledFingerprints()) {
+                        setBiometricEvent("error", "ফোনের সেটিংস থেকে অন্তত ১টি ফিঙ্গারপ্রিন্ট যোগ করুন");
+                        return;
+                    }
+                    fm.authenticate(null, bioCancel, 0, new FingerprintManager.AuthenticationCallback() {
+                        @Override
+                        public void onAuthenticationSucceeded(FingerprintManager.AuthenticationResult result) {
+                            setBiometricEvent("success", "ফিঙ্গারপ্রিন্ট সফলভাবে শনাক্ত হয়েছে!");
+                        }
+
+                        @Override
+                        public void onAuthenticationFailed() {
+                            setBiometricEvent("failed", "ফিঙ্গারপ্রিন্ট মেলেনি — আবার চেষ্টা করুন");
+                        }
+
+                        @Override
+                        public void onAuthenticationError(int errorCode, CharSequence errString) {
+                            String msg = errString != null ? errString.toString() : "বায়োমেট্রিক ত্রুটি";
+                            setBiometricEvent("error", msg);
+                        }
+                    }, null);
+                } else {
+                    setBiometricEvent("error", "এই Android ভার্সনে ফিঙ্গারপ্রিন্ট API সাপোর্টেড নয়");
+                }
+            } catch (Exception e) {
+                setBiometricEvent("error", "সেন্সর চালু করা যায়নি: " + e.getMessage());
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public String getBiometricLastResult() {
+        return lastBiometricJson;
+    }
+
+    @JavascriptInterface
+    public void cancelFingerprintTest() {
+        mainHandler.post(() -> {
+            try {
+                if (bioCancel != null) {
+                    bioCancel.cancel();
+                    bioCancel = null;
+                }
+                setBiometricEvent("cancelled", "টেস্ট বাতিল করা হয়েছে");
+            } catch (Exception ignored) {}
+        });
     }
 }
