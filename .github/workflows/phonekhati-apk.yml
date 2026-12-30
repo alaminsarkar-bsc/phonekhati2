@@ -65,18 +65,28 @@ jobs:
               "android.permission.INTERNET",
               "android.permission.ACCESS_NETWORK_STATE",
               "android.permission.ACCESS_WIFI_STATE",
+              "android.permission.CHANGE_WIFI_STATE",
               "android.permission.CHANGE_WIFI_MULTICAST_STATE",
               "android.permission.NFC",
               "android.permission.ACCESS_COARSE_LOCATION",
               "android.permission.ACCESS_FINE_LOCATION",
               "android.permission.USE_BIOMETRIC",
-              "android.permission.USE_FINGERPRINT"
+              "android.permission.USE_FINGERPRINT",
+              "android.permission.READ_MEDIA_IMAGES",
+              "android.permission.READ_MEDIA_VIDEO",
+              "android.permission.READ_MEDIA_AUDIO"
             ];
             let add = "";
             for (const perm of perms) {
               if (!xml.includes(perm)) {
                 add += `    <uses-permission android:name="${perm}" />\n`;
               }
+            }
+            if (!xml.includes("NEARBY_WIFI_DEVICES")) {
+              add += `    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" />\n`;
+            }
+            if (!xml.includes("READ_EXTERNAL_STORAGE")) {
+              add += `    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />\n`;
             }
             if (!xml.includes("android.permission.BLUETOOTH\"")) {
               add += `    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />\n`;
@@ -85,7 +95,9 @@ jobs:
               add += `    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />\n`;
             }
             if (!xml.includes("TTS_SERVICE")) {
-              add += `    <queries>\n        <intent>\n            <action android:name="android.intent.action.TTS_SERVICE" />\n        </intent>\n    </queries>\n`;
+              add += `    <queries>\n        <intent>\n            <action android:name="android.intent.action.TTS_SERVICE" />\n        </intent>\n        <intent>\n            <action android:name="android.intent.action.MAIN" />\n            <category android:name="android.intent.category.LAUNCHER" />\n        </intent>\n    </queries>\n`;
+            } else if (!xml.includes("android.intent.category.LAUNCHER")) {
+              add += `    <queries>\n        <intent>\n            <action android:name="android.intent.action.MAIN" />\n            <category android:name="android.intent.category.LAUNCHER" />\n        </intent>\n    </queries>\n`;
             }
             if (add) {
               xml = xml.replace("</manifest>", add + "</manifest>");

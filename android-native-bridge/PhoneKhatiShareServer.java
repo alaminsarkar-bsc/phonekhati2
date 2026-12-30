@@ -3,10 +3,17 @@ package com.phonekhati.app;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.net.Uri;
+import android.net.wifi.SoftApConfiguration;
+import android.net.wifi.WifiConfiguration;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Environment;
@@ -21,6 +28,7 @@ import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -40,10 +48,13 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.Enumeration;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.ConcurrentHashMap;
@@ -75,16 +86,35 @@ public class PhoneKhatiShareServer {
     public static class SharedEntry {
         public final int id;
         public final Uri uri;
+        public final File file;
         public final String name;
         public final long sizeBytes;
         public final String mime;
+        public final String kind;
+        public final String packageName;
 
         public SharedEntry(int id, Uri uri, String name, long sizeBytes, String mime) {
+            this(id, uri, null, name, sizeBytes, mime, inferKind(mime, name), "");
+        }
+
+        public SharedEntry(int id, Uri uri, File file, String name, long sizeBytes, String mime, String kind, String packageName) {
             this.id = id;
             this.uri = uri;
+            this.file = file;
             this.name = name;
             this.sizeBytes = sizeBytes;
             this.mime = mime;
+            this.kind = kind != null ? kind : "file";
+            this.packageName = packageName != null ? packageName : "";
+        }
+
+        private static String inferKind(String mime, String name) {
+            String lower = ((mime != null ? mime : "") + " " + (name != null ? name : "")).toLowerCase(Locale.ROOT);
+            if (lower.contains("android.package") || lower.endsWith(".apk")) return "app";
+            if (lower.contains("image")) return "photo";
+            if (lower.contains("video")) return "video";
+            if (lower.contains("audio")) return "audio";
+            return "file";
         }
     }
 
@@ -157,6 +187,22 @@ public class PhoneKhatiShareServer {
     private volatile int directTotalFiles = 0;
     private volatile int directProgressPct = 0;
     private volatile String directError = "";
+
+    // Offline Local-Only Hotspot state (Android 8+)
+    private volatile Object hotspotReservation = null;
+    private volatile boolean hotspotActive = false;
+    private volatile boolean hotspotStarting = false;
+    private volatile String hotspotSsid = "";
+    private volatile String hotspotPassword = "";
+    private volatile String hotspotError = "";
+
+    // Last connected peer (for Connect-first flow transition)
+    private volatile String lastPeerId = "";
+    private volatile String lastPeerName = "";
+    private volatile String lastPeerCode = "";
+    private volatile String lastPeerIp = "";
+    private volatile String lastPeerUrl = "";
+    private volatile long lastPeerAtMs = 0L;
 
     private final String deviceId;
     private volatile String deviceName;
@@ -681,12 +727,22 @@ public class PhoneKhatiShareServer {
         return true;
     }
 
+    private InputStream openEntryInputStream(SharedEntry entry) throws Exception {
+        if (entry.file != null) {
+            return new FileInputStream(entry.file);
+        }
+        if (entry.uri != null) {
+            return context.getContentResolver().openInputStream(entry.uri);
+        }
+        return null;
+    }
+
     private void streamSingleFileToPeer(String baseUrl, SharedEntry entry) throws Exception {
         InputStream fis = null;
         HttpURLConnection conn = null;
         OutputStream os = null;
         try {
-            fis = context.getContentResolver().openInputStream(entry.uri);
+            fis = openEntryInputStream(entry);
             if (fis == null) throw new Exception("Cannot open file");
             String endpoint = baseUrl + "/upload?name=" + URLEncoder.encode(entry.name, "UTF-8")
                 + "&from=" + URLEncoder.encode(deviceName, "UTF-8");
@@ -869,10 +925,235 @@ public class PhoneKhatiShareServer {
             if (mime == null || mime.isEmpty()) mime = "application/octet-stream";
 
             for (SharedEntry e : sharedFiles) {
-                if (e.uri.equals(uri)) return;
+                if (e.uri != null && e.uri.equals(uri)) return;
             }
             sharedFiles.add(new SharedEntry(idGen.getAndIncrement(), uri, name, size, mime));
         } catch (Exception ignored) {}
+    }
+
+    public boolean addInstalledAppApk(String packageName) {
+        if (packageName == null || packageName.trim().isEmpty()) return false;
+        String pkg = packageName.trim();
+        for (SharedEntry e : sharedFiles) {
+            if (pkg.equals(e.packageName)) return true;
+        }
+        try {
+            PackageManager pm = context.getPackageManager();
+            ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
+            if (ai == null || ai.publicSourceDir == null) return false;
+            File apk = new File(ai.publicSourceDir);
+            if (!apk.exists() || !apk.canRead()) return false;
+
+            CharSequence labelCs = pm.getApplicationLabel(ai);
+            String label = labelCs != null ? labelCs.toString().trim() : pkg;
+            String ver = "";
+            try {
+                PackageInfo pi = pm.getPackageInfo(pkg, 0);
+                if (pi != null && pi.versionName != null) ver = pi.versionName.trim();
+            } catch (Exception ignored) {}
+
+            String safeLabel = label.replaceAll("[/\\\\:*?\"<>|\\s]+", "_").replaceAll("_+", "_");
+            if (safeLabel.isEmpty()) safeLabel = pkg;
+            String fileName = ver.isEmpty() ? (safeLabel + ".apk") : (safeLabel + "_v" + ver + ".apk");
+
+            sharedFiles.add(new SharedEntry(
+                idGen.getAndIncrement(),
+                null,
+                apk,
+                fileName,
+                apk.length(),
+                "application/vnd.android.package-archive",
+                "app",
+                pkg
+            ));
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    public String listInstalledAppsJson() {
+        try {
+            PackageManager pm = context.getPackageManager();
+            String selfPkg = context.getPackageName();
+            Set<String> seen = new HashSet<>();
+            List<JSONObject> items = new ArrayList<>();
+
+            // Always try to include PhoneKhati itself first
+            try {
+                ApplicationInfo selfInfo = pm.getApplicationInfo(selfPkg, 0);
+                if (selfInfo != null && selfInfo.publicSourceDir != null) {
+                    File apk = new File(selfInfo.publicSourceDir);
+                    if (apk.exists()) {
+                        PackageInfo pi = pm.getPackageInfo(selfPkg, 0);
+                        JSONObject o = new JSONObject();
+                        o.put("packageName", selfPkg);
+                        o.put("appName", "ফোন খাঁটি (PhoneKhati)");
+                        o.put("versionName", pi != null && pi.versionName != null ? pi.versionName : "1.0");
+                        o.put("sizeBytes", apk.length());
+                        o.put("isSelf", true);
+                        o.put("isSystem", false);
+                        items.add(o);
+                        seen.add(selfPkg);
+                    }
+                }
+            } catch (Exception ignored) {}
+
+            // Query launcher apps (works cleanly on Android 11–15 with <queries> MAIN/LAUNCHER)
+            Intent launcherIntent = new Intent(Intent.ACTION_MAIN, null);
+            launcherIntent.addCategory(Intent.CATEGORY_LAUNCHER);
+            List<ResolveInfo> resolved = pm.queryIntentActivities(launcherIntent, 0);
+            List<JSONObject> others = new ArrayList<>();
+            if (resolved != null) {
+                for (ResolveInfo ri : resolved) {
+                    if (ri == null || ri.activityInfo == null) continue;
+                    String pkg = ri.activityInfo.packageName;
+                    if (pkg == null || seen.contains(pkg)) continue;
+                    seen.add(pkg);
+                    try {
+                        ApplicationInfo ai = ri.activityInfo.applicationInfo;
+                        if (ai == null || ai.publicSourceDir == null) continue;
+                        File apk = new File(ai.publicSourceDir);
+                        if (!apk.exists() || apk.length() <= 0) continue;
+                        CharSequence labelCs = ri.loadLabel(pm);
+                        String appName = labelCs != null ? labelCs.toString().trim() : pkg;
+                        String ver = "";
+                        try {
+                            PackageInfo pi = pm.getPackageInfo(pkg, 0);
+                            if (pi != null && pi.versionName != null) ver = pi.versionName;
+                        } catch (Exception ignored) {}
+                        boolean isSys = (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+                        JSONObject o = new JSONObject();
+                        o.put("packageName", pkg);
+                        o.put("appName", appName);
+                        o.put("versionName", ver);
+                        o.put("sizeBytes", apk.length());
+                        o.put("isSelf", false);
+                        o.put("isSystem", isSys);
+                        others.add(o);
+                    } catch (Exception ignored) {}
+                }
+            }
+
+            Collections.sort(others, (a, b) -> {
+                boolean sa = a.optBoolean("isSystem", false);
+                boolean sb = b.optBoolean("isSystem", false);
+                if (sa != sb) return sa ? 1 : -1;
+                return a.optString("appName", "").compareToIgnoreCase(b.optString("appName", ""));
+            });
+
+            JSONArray arr = new JSONArray();
+            for (JSONObject o : items) arr.put(o);
+            for (JSONObject o : others) arr.put(o);
+            return arr.toString();
+        } catch (Exception e) {
+            return "[]";
+        }
+    }
+
+    public boolean startLocalHotspot() {
+        if (hotspotActive) {
+            start();
+            return true;
+        }
+        if (hotspotStarting) return true;
+        hotspotError = "";
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            hotspotError = "এই Android ভার্সনে ফোনের সেটিংস থেকে হটস্পট চালু করুন";
+            return false;
+        }
+        final WifiManager wm = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+        if (wm == null) {
+            hotspotError = "Wi-Fi হটস্পট সার্ভিস পাওয়া যায়নি";
+            return false;
+        }
+        hotspotStarting = true;
+        mainHandler.post(() -> {
+            try {
+                wm.startLocalOnlyHotspot(new WifiManager.LocalOnlyHotspotCallback() {
+                    @Override
+                    public void onStarted(WifiManager.LocalOnlyHotspotReservation reservation) {
+                        super.onStarted(reservation);
+                        hotspotReservation = reservation;
+                        hotspotStarting = false;
+                        hotspotActive = true;
+                        hotspotError = "";
+                        try {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                SoftApConfiguration cfg = reservation.getSoftApConfiguration();
+                                if (cfg != null) {
+                                    hotspotSsid = cfg.getSsid() != null ? cfg.getSsid() : "";
+                                    hotspotPassword = cfg.getPassphrase() != null ? cfg.getPassphrase() : "";
+                                }
+                            } else {
+                                @SuppressWarnings("deprecation")
+                                WifiConfiguration cfg = reservation.getWifiConfiguration();
+                                if (cfg != null) {
+                                    hotspotSsid = cfg.SSID != null ? cfg.SSID : "";
+                                    hotspotPassword = cfg.preSharedKey != null ? cfg.preSharedKey : "";
+                                }
+                            }
+                        } catch (Exception ignored) {}
+                        start();
+                        toast("অফলাইন হটস্পট চালু হয়েছে: " + hotspotSsid);
+                        mainHandler.postDelayed(() -> scanNearbyPeers(), 800);
+                    }
+
+                    @Override
+                    public void onStopped() {
+                        super.onStopped();
+                        hotspotActive = false;
+                        hotspotStarting = false;
+                        hotspotReservation = null;
+                    }
+
+                    @Override
+                    public void onFailed(int reason) {
+                        super.onFailed(reason);
+                        hotspotActive = false;
+                        hotspotStarting = false;
+                        hotspotReservation = null;
+                        if (reason == WifiManager.LocalOnlyHotspotCallback.ERROR_TETHERING_DISALLOWED) {
+                            hotspotError = "হটস্পট অনুমতি বা সিস্টেম সেটিংস থেকে চালু করুন";
+                        } else if (reason == WifiManager.LocalOnlyHotspotCallback.ERROR_INCOMPATIBLE_MODE) {
+                            hotspotError = "আগে থেকে হটস্পট চালু আছে অথবা Wi-Fi মোড পরিবর্তন করুন";
+                        } else {
+                            hotspotError = "অটো-হটস্পট চালু হয়নি — ফোনের হটস্পট চালু করুন";
+                        }
+                        toast(hotspotError);
+                    }
+                }, mainHandler);
+            } catch (SecurityException se) {
+                hotspotStarting = false;
+                hotspotActive = false;
+                hotspotError = "হটস্পট চালুর জন্য Nearby / Location অনুমতি দিন";
+                toast(hotspotError);
+            } catch (Exception e) {
+                hotspotStarting = false;
+                hotspotActive = false;
+                hotspotError = "অটো-হটস্পট চালু করা যায়নি — ফোনের হটস্পট চালু করুন";
+                toast(hotspotError);
+            }
+        });
+        return true;
+    }
+
+    public void stopLocalHotspot() {
+        hotspotStarting = false;
+        hotspotActive = false;
+        hotspotSsid = "";
+        hotspotPassword = "";
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && hotspotReservation instanceof WifiManager.LocalOnlyHotspotReservation) {
+                ((WifiManager.LocalOnlyHotspotReservation) hotspotReservation).close();
+            }
+        } catch (Exception ignored) {}
+        hotspotReservation = null;
+    }
+
+    private String escapeWifiQr(String s) {
+        if (s == null) return "";
+        return s.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace(":", "\\:");
     }
 
     public void removeSharedFile(int id) {
@@ -880,6 +1161,15 @@ public class PhoneKhatiShareServer {
             if (e.id == id) {
                 sharedFiles.remove(e);
                 return;
+            }
+        }
+    }
+
+    public void removeSharedByPackage(String packageName) {
+        if (packageName == null || packageName.isEmpty()) return;
+        for (SharedEntry e : sharedFiles) {
+            if (packageName.equals(e.packageName)) {
+                sharedFiles.remove(e);
             }
         }
     }
@@ -929,6 +1219,8 @@ public class PhoneKhatiShareServer {
                 o.put("name", e.name);
                 o.put("sizeBytes", e.sizeBytes);
                 o.put("mime", e.mime);
+                o.put("kind", e.kind);
+                o.put("packageName", e.packageName);
                 sArr.put(o);
             }
 
@@ -966,6 +1258,17 @@ public class PhoneKhatiShareServer {
             transfer.put("progressPct", directProgressPct);
             transfer.put("error", directError);
 
+            JSONObject hotspot = new JSONObject();
+            hotspot.put("active", hotspotActive);
+            hotspot.put("starting", hotspotStarting);
+            hotspot.put("ssid", hotspotSsid);
+            hotspot.put("password", hotspotPassword);
+            hotspot.put("error", hotspotError);
+            String wifiQr = (!hotspotSsid.isEmpty())
+                ? ("WIFI:T:WPA;S:" + escapeWifiQr(hotspotSsid) + ";P:" + escapeWifiQr(hotspotPassword) + ";;")
+                : "";
+            hotspot.put("wifiQr", wifiQr);
+
             out.put("running", running);
             out.put("port", port);
             out.put("primaryUrl", urls.isEmpty() ? "" : urls.get(0));
@@ -977,6 +1280,17 @@ public class PhoneKhatiShareServer {
             out.put("scanningRadar", scanningRadar.get());
             out.put("peers", pArr);
             out.put("transfer", transfer);
+            out.put("hotspot", hotspot);
+            if (!lastPeerId.isEmpty() && lastPeerAtMs > 0L) {
+                JSONObject lp = new JSONObject();
+                lp.put("deviceId", lastPeerId);
+                lp.put("deviceName", lastPeerName);
+                lp.put("code", lastPeerCode);
+                lp.put("ip", lastPeerIp);
+                lp.put("url", lastPeerUrl);
+                lp.put("atMs", lastPeerAtMs);
+                out.put("lastConnectedPeer", lp);
+            }
             out.put("sharedFiles", sArr);
             out.put("receivedFiles", rArr);
             out.put("bytesSent", bytesSent.get());
@@ -1071,6 +1385,12 @@ public class PhoneKhatiShareServer {
                 String senderIp = socket.getInetAddress() != null ? socket.getInetAddress().getHostAddress() : "";
                 if (!fromId.isEmpty() && !fromId.equals(deviceId) && !senderIp.isEmpty()) {
                     peers.put(fromId, new PeerEntry(fromId, fromName, "", fromCode, senderIp, fromPort, 0, System.currentTimeMillis(), "direct"));
+                    lastPeerId = fromId;
+                    lastPeerName = fromName;
+                    lastPeerCode = fromCode;
+                    lastPeerIp = senderIp;
+                    lastPeerUrl = "http://" + senderIp + ":" + fromPort;
+                    lastPeerAtMs = System.currentTimeMillis();
                 }
                 toast(fromName + " (PK-" + fromCode + ") আপনার সাথে যুক্ত হয়েছে");
                 sendJson(out, buildIdentityJson());
@@ -1132,7 +1452,7 @@ public class PhoneKhatiShareServer {
         activeTransfers.incrementAndGet();
         InputStream fis = null;
         try {
-            fis = context.getContentResolver().openInputStream(target.uri);
+            fis = openEntryInputStream(target);
             if (fis == null) return;
             String encodedName = URLEncoder.encode(target.name, "UTF-8").replace("+", "%20");
             String safeAscii = target.name.replaceAll("[^a-zA-Z0-9._-]", "_");

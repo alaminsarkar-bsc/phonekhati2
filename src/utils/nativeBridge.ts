@@ -131,6 +131,8 @@ export interface ShareSharedFile {
   name: string;
   sizeBytes: number;
   mime: string;
+  kind?: 'app' | 'photo' | 'video' | 'audio' | 'file';
+  packageName?: string;
 }
 
 export interface ShareReceivedFile {
@@ -150,6 +152,33 @@ export interface SharePeer {
   sharedCount: number;
   lastSeenMs: number;
   source: string;
+}
+
+export interface ShareHotspotInfo {
+  active: boolean;
+  starting: boolean;
+  ssid: string;
+  password: string;
+  wifiQr: string;
+  error: string;
+}
+
+export interface ShareConnectedPeer {
+  deviceId: string;
+  deviceName: string;
+  code: string;
+  ip: string;
+  url: string;
+  atMs: number;
+}
+
+export interface InstalledAppInfo {
+  packageName: string;
+  appName: string;
+  versionName: string;
+  sizeBytes: number;
+  isSelf: boolean;
+  isSystem: boolean;
 }
 
 export interface ShareDirectTransfer {
@@ -174,6 +203,8 @@ export interface ShareServerStatus {
   scanningRadar?: boolean;
   peers?: SharePeer[];
   transfer?: ShareDirectTransfer;
+  hotspot?: ShareHotspotInfo;
+  lastConnectedPeer?: ShareConnectedPeer;
   sharedFiles: ShareSharedFile[];
   receivedFiles: ShareReceivedFile[];
   bytesSent: number;
@@ -205,6 +236,14 @@ interface PhoneKhatiNativeGlobal {
   fetchPeerFiles?: (peerUrl: string) => string;
   sendFilesToPeer?: (peerUrl: string) => boolean;
   pullFileFromPeer?: (peerUrl: string, fileId: number, fileName: string) => boolean;
+  startLocalHotspot?: () => boolean;
+  stopLocalHotspot?: () => void;
+  openHotspotSettings?: () => void;
+  openWifiSettings?: () => void;
+  openTypedFilePicker?: (mimeType: string) => boolean;
+  listInstalledApps?: () => string;
+  addInstalledAppApk?: (packageName: string) => boolean;
+  removeSharedByPackage?: (packageName: string) => void;
   speak?: (text: string) => void;
   stopSpeak?: () => void;
   savePngReport?: (dataUrl: string, fileName: string) => boolean;
@@ -579,4 +618,91 @@ export function pullNativeFileFromPeer(peerUrl: string, fileId: number, fileName
     }
   }
   return false;
+}
+
+export function startNativeLocalHotspot(): boolean {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.startLocalHotspot === 'function') {
+    try {
+      return Boolean(window.PhoneKhatiNative.startLocalHotspot());
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function stopNativeLocalHotspot(): void {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.stopLocalHotspot === 'function') {
+    try {
+      window.PhoneKhatiNative.stopLocalHotspot();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function openNativeHotspotSettings(): void {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.openHotspotSettings === 'function') {
+    try {
+      window.PhoneKhatiNative.openHotspotSettings();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function openNativeWifiSettings(): void {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.openWifiSettings === 'function') {
+    try {
+      window.PhoneKhatiNative.openWifiSettings();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function openNativeTypedFilePicker(mimeType: string): boolean {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.openTypedFilePicker === 'function') {
+    try {
+      return Boolean(window.PhoneKhatiNative.openTypedFilePicker(mimeType));
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function listNativeInstalledApps(): InstalledAppInfo[] {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.listInstalledApps === 'function') {
+    try {
+      const raw = window.PhoneKhatiNative.listInstalledApps();
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as InstalledAppInfo[]) : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+export function addNativeInstalledAppApk(packageName: string): boolean {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.addInstalledAppApk === 'function') {
+    try {
+      return Boolean(window.PhoneKhatiNative.addInstalledAppApk(packageName));
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function removeNativeSharedByPackage(packageName: string): void {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.removeSharedByPackage === 'function') {
+    try {
+      window.PhoneKhatiNative.removeSharedByPackage(packageName);
+    } catch {
+      // ignore
+    }
+  }
 }

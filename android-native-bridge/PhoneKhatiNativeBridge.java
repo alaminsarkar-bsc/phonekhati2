@@ -1323,4 +1323,56 @@ public class PhoneKhatiNativeBridge implements TextToSpeech.OnInitListener {
     public boolean pullFileFromPeer(String peerUrl, int fileId, String fileName) {
         return shareServer != null && shareServer.pullFileFromPeer(peerUrl, fileId, fileName);
     }
+
+    @JavascriptInterface
+    public boolean startLocalHotspot() {
+        if (context instanceof MainActivity) {
+            ((MainActivity) context).requestHotspotAndStart();
+            return true;
+        }
+        return shareServer != null && shareServer.startLocalHotspot();
+    }
+
+    @JavascriptInterface
+    public void stopLocalHotspot() {
+        if (shareServer != null) shareServer.stopLocalHotspot();
+    }
+
+    @JavascriptInterface
+    public void openHotspotSettings() {
+        if (context instanceof MainActivity) {
+            ((MainActivity) context).openHotspotSettings();
+        }
+    }
+
+    @JavascriptInterface
+    public void openWifiSettings() {
+        if (context instanceof MainActivity) {
+            ((MainActivity) context).openWifiSettings();
+        }
+    }
+
+    @JavascriptInterface
+    public boolean openTypedFilePicker(String mimeType) {
+        if (context instanceof MainActivity) {
+            ((MainActivity) context).launchTypedFilePicker(mimeType);
+            return true;
+        }
+        return false;
+    }
+
+    @JavascriptInterface
+    public String listInstalledApps() {
+        return shareServer != null ? shareServer.listInstalledAppsJson() : "[]";
+    }
+
+    @JavascriptInterface
+    public boolean addInstalledAppApk(String packageName) {
+        return shareServer != null && shareServer.addInstalledAppApk(packageName);
+    }
+
+    @JavascriptInterface
+    public void removeSharedByPackage(String packageName) {
+        if (shareServer != null) shareServer.removeSharedByPackage(packageName);
+    }
 }

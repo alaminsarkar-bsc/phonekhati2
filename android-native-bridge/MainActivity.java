@@ -1,11 +1,14 @@
 package com.phonekhati.app;
 
+import android.Manifest;
 import android.content.ClipData;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsetsController;
@@ -15,6 +18,7 @@ import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
     public static final int REQ_PICK_SHARE_FILES = 4099;
+    public static final int REQ_HOTSPOT_PERMS = 4100;
     private PhoneKhatiNativeBridge nativeBridge;
     private PhoneKhatiShareServer shareServer;
 
@@ -56,16 +60,78 @@ public class MainActivity extends BridgeActivity {
     }
 
     public void launchShareFilePicker() {
+        launchTypedFilePicker("*/*");
+    }
+
+    public void launchTypedFilePicker(final String mimeType) {
         runOnUiThread(() -> {
             try {
+                String safeMime = (mimeType != null && !mimeType.trim().isEmpty()) ? mimeType.trim() : "*/*";
                 Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
-                intent.setType("*/*");
+                intent.setType(safeMime);
                 intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                 intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 startActivityForResult(intent, REQ_PICK_SHARE_FILES);
             } catch (Exception ignored) {}
         });
+    }
+
+    public void requestHotspotAndStart() {
+        runOnUiThread(() -> {
+            if (shareServer == null) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (checkSelfPermission(Manifest.permission.NEARBY_WIFI_DEVICES) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{Manifest.permission.NEARBY_WIFI_DEVICES}, REQ_HOTSPOT_PERMS);
+                    return;
+                }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION}, REQ_HOTSPOT_PERMS);
+                    return;
+                }
+            }
+            shareServer.startLocalHotspot();
+        });
+    }
+
+    public void openHotspotSettings() {
+        runOnUiThread(() -> {
+            try {
+                Intent intent = new Intent("android.settings.TETHER_SETTINGS");
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(intent);
+            } catch (Exception ignored) {
+                try {
+                    Intent fallback = new Intent(Settings.ACTION_WIRELESS_SETTINGS);
+                    fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(fallback);
+                } catch (Exception ignored2) {}
+            }
+        });
+    }
+
+    public void openWifiSettings() {
+        runOnUiThread(() -> {
+            try {
+                Intent intent = new Intent(Settings.ACTION_WIFI_SETTINGS);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(intent);
+            } catch (Exception ignored) {}
+        });
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_HOTSPOT_PERMS && shareServer != null) {
+            boolean granted = grantResults != null && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            if (granted) {
+                shareServer.startLocalHotspot();
+            } else {
+                shareServer.start();
+            }
+        }
     }
 
     @Override
@@ -90,6 +156,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onDestroy() {
         if (shareServer != null) {
+            shareServer.stopLocalHotspot();
             shareServer.stop();
         }
         if (nativeBridge != null) {
