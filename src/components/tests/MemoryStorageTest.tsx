@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { HardDrive, Cpu, ShieldCheck, AlertTriangle, Play, RotateCcw } from 'lucide-react';
 import { TestResult, TestStatus } from '../../types';
+import { readNativeHardwareSnapshot, runNativeStorageBench } from '../../utils/nativeBridge';
 
 interface MemoryStorageTestProps {
   currentResult?: TestResult;
@@ -96,8 +97,13 @@ export function MemoryStorageTest({
   const [metrics, setMetrics] = useState<BenchMetrics | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
 
+  const nativeInfo = useMemo(() => readNativeHardwareSnapshot(), []);
   const reportedRamRaw = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
-  const reportedRamLabel = reportedRamRaw ? `~${reportedRamRaw} GB (OS রিপোর্টেড)` : 'OS সীমাবদ্ধ';
+  const reportedRamLabel = nativeInfo
+    ? `${(nativeInfo.ramTotalMb / 1024).toFixed(2)} GB (আসল OS RAM)`
+    : reportedRamRaw
+    ? `~${reportedRamRaw} GB (আনুমানিক)`
+    : 'OS সীমাবদ্ধ';
 
   const runStressTest = async (chosenMb: number = sizeMb) => {
     if (running) return;
@@ -107,11 +113,14 @@ export function MemoryStorageTest({
     setMetrics(null);
 
     try {
-      // 1. Query real Storage Estimate API
-      setStage('সিস্টেম স্টোরেজ কোটা ও RAM তথ্য পড়া হচ্ছে...');
+      // 1. Real Storage Capacity (Native StatFs inside APK, Storage Estimate in browser preview)
+      setStage('সিস্টেম স্টোরেজ ও RAM তথ্য পড়া হচ্ছে...');
       let quotaGb = 'সীমাবদ্ধ';
       let usageMb = '—';
-      if (navigator.storage && typeof navigator.storage.estimate === 'function') {
+      if (nativeInfo) {
+        quotaGb = `${nativeInfo.storageTotalGb} GB (${nativeInfo.storageFreeGb} GB ফ্রি)`;
+        usageMb = `${((nativeInfo.storageTotalGb - nativeInfo.storageFreeGb) * 1024).toFixed(0)} MB`;
+      } else if (navigator.storage && typeof navigator.storage.estimate === 'function') {
         const est = await navigator.storage.estimate();
         if (est.quota) quotaGb = `${(est.quota / (1024 * 1024 * 1024)).toFixed(2)} GB`;
         if (est.usage !== undefined) usageMb = `${(est.usage / (1024 * 1024)).toFixed(1)} MB`;
@@ -136,76 +145,93 @@ export function MemoryStorageTest({
         if (ramBuf[i] !== ((0x55aa55aa ^ (i & 0xff)) >>> 0)) ramErrors += 1;
       }
       const ramElapsedSec = Math.max(0.01, (performance.now() - tRamStart) / 1000);
-      // 2 full writes + 0.25 read passes over 32MB
       const ramBandwidth = Math.round((32 * 2.25) / ramElapsedSec);
       setProgress(40);
 
-      // 3. Real eMMC / UFS Storage Anti-Fake Write-Verify Test via IndexedDB
-      const chunkMb = 2;
-      const chunkBytes = chunkMb * 1024 * 1024;
-      const totalChunks = Math.max(4, Math.floor(chosenMb / chunkMb));
-      const expectedHashes: number[] = [];
-
-      const db = await openIntegrityDb();
-      await dbClear(db);
-
-      let maxWriteMs = 0;
-      const tWriteStart = performance.now();
-      for (let c = 0; c < totalChunks; c++) {
-        setStage(`স্টোরেজ (eMMC/UFS) রাইট টেস্ট: ব্লক ${c + 1}/${totalChunks}...`);
-        const arr = new Uint32Array(chunkBytes / 4);
-        const seed = (c + 1) * 0x9e3779b1;
-        // Unique pseudo-random non-repeating pattern so fake looping storage fails hash verify!
-        let x = seed >>> 0;
-        for (let i = 0; i < arr.length; i++) {
-          x ^= x << 13;
-          x ^= x >>> 17;
-          x ^= x << 5;
-          arr[i] = x >>> 0;
-        }
-        expectedHashes.push(fastChecksum32(arr, seed));
-        const oneStart = performance.now();
-        await dbPut(db, `blk_${c}`, arr.buffer);
-        const oneElapsed = performance.now() - oneStart;
-        if (oneElapsed > maxWriteMs) maxWriteMs = oneElapsed;
-        setProgress(40 + Math.round(((c + 1) / totalChunks) * 30));
-      }
-      const writeSec = Math.max(0.02, (performance.now() - tWriteStart) / 1000);
-      const writeSpeed = Math.round((totalChunks * chunkMb) / writeSec);
-
-      // Read back and verify EVERY block's unique checksum (catches silent wrap-around / corruption)
+      // 3. Real eMMC / UFS Storage Benchmark (Native fsync file I/O in APK, IndexedDB fallback in web preview)
+      let writeSpeed = 0;
+      let readSpeed = 0;
       let integrityErrors = 0;
-      const tReadStart = performance.now();
-      for (let c = 0; c < totalChunks; c++) {
-        setStage(`বাইট-বাই-বাইট হ্যাশ যাচাই: ব্লক ${c + 1}/${totalChunks}...`);
-        const got = await dbGet(db, `blk_${c}`);
-        if (!got || got.byteLength !== chunkBytes) {
-          integrityErrors += 1;
-        } else {
-          const seed = (c + 1) * 0x9e3779b1;
-          const gotHash = fastChecksum32(new Uint32Array(got), seed);
-          if (gotHash !== expectedHashes[c]) {
-            integrityErrors += 1;
-          }
-        }
-        setProgress(70 + Math.round(((c + 1) / totalChunks) * 26));
-      }
-      const readSec = Math.max(0.02, (performance.now() - tReadStart) / 1000);
-      const readSpeed = Math.round((totalChunks * chunkMb) / readSec);
+      let maxWriteMs = 0;
+      let nativeTierHint: string | null = null;
 
-      // Clean temporary benchmark blocks so we leave zero junk on user's phone!
-      await dbClear(db);
-      db.close();
+      if (nativeInfo) {
+        setStage(`নেটিভ ফ্ল্যাশ (fsync) রাইট ও রিড বেঞ্চমার্ক (${chosenMb} MB)...`);
+        await new Promise((r) => setTimeout(r, 60));
+        const nativeBench = runNativeStorageBench(chosenMb);
+        if (nativeBench) {
+          writeSpeed = Math.round(nativeBench.writeMbPerSec);
+          readSpeed = Math.round(nativeBench.readMbPerSec);
+          integrityErrors = nativeBench.errors;
+          nativeTierHint = nativeBench.inferredTier;
+          setProgress(96);
+        }
+      }
+
+      if (writeSpeed === 0 && readSpeed === 0) {
+        const chunkMb = 2;
+        const chunkBytes = chunkMb * 1024 * 1024;
+        const totalChunks = Math.max(4, Math.floor(chosenMb / chunkMb));
+        const expectedHashes: number[] = [];
+
+        const db = await openIntegrityDb();
+        await dbClear(db);
+
+        const tWriteStart = performance.now();
+        for (let c = 0; c < totalChunks; c++) {
+          setStage(`স্টোরেজ (eMMC/UFS) রাইট টেস্ট: ব্লক ${c + 1}/${totalChunks}...`);
+          const arr = new Uint32Array(chunkBytes / 4);
+          const seed = (c + 1) * 0x9e3779b1;
+          let x = seed >>> 0;
+          for (let i = 0; i < arr.length; i++) {
+            x ^= x << 13;
+            x ^= x >>> 17;
+            x ^= x << 5;
+            arr[i] = x >>> 0;
+          }
+          expectedHashes.push(fastChecksum32(arr, seed));
+          const oneStart = performance.now();
+          await dbPut(db, `blk_${c}`, arr.buffer);
+          const oneElapsed = performance.now() - oneStart;
+          if (oneElapsed > maxWriteMs) maxWriteMs = oneElapsed;
+          setProgress(40 + Math.round(((c + 1) / totalChunks) * 30));
+        }
+        const writeSec = Math.max(0.02, (performance.now() - tWriteStart) / 1000);
+        writeSpeed = Math.round((totalChunks * chunkMb) / writeSec);
+
+        const tReadStart = performance.now();
+        for (let c = 0; c < totalChunks; c++) {
+          setStage(`বাইট-বাই-বাইট হ্যাশ যাচাই: ব্লক ${c + 1}/${totalChunks}...`);
+          const got = await dbGet(db, `blk_${c}`);
+          if (!got || got.byteLength !== chunkBytes) {
+            integrityErrors += 1;
+          } else {
+            const seed = (c + 1) * 0x9e3779b1;
+            const gotHash = fastChecksum32(new Uint32Array(got), seed);
+            if (gotHash !== expectedHashes[c]) {
+              integrityErrors += 1;
+            }
+          }
+          setProgress(70 + Math.round(((c + 1) / totalChunks) * 26));
+        }
+        const readSec = Math.max(0.02, (performance.now() - tReadStart) / 1000);
+        readSpeed = Math.round((totalChunks * chunkMb) / readSec);
+
+        await dbClear(db);
+        db.close();
+      }
       setProgress(100);
 
       let status = TestStatus.PASS;
       let score = 96;
-      let grade = 'UFS / ফাস্ট eMMC মানের';
+      let grade = nativeTierHint || 'UFS / ফাস্ট eMMC মানের';
       let verdict = `${chosenMb} MB ইউনিক ডেটা লিখে ও পড়ে ০টি ত্রুটি পাওয়া গেছে — মেমোরি ও স্টোরেজ স্থিতিশীল।`;
 
-      if (writeSpeed < 20) grade = 'ধীর / পুরোনো eMMC';
-      else if (writeSpeed < 45) grade = 'সাধারণ eMMC 5.1 মানের';
-      else if (writeSpeed >= 90) grade = 'হাই-স্পিড UFS / SSD মানের';
+      if (!nativeTierHint) {
+        if (writeSpeed < 20) grade = 'ধীর / পুরোনো eMMC';
+        else if (writeSpeed < 45) grade = 'সাধারণ eMMC 5.1 মানের';
+        else if (writeSpeed >= 90) grade = 'হাই-স্পিড UFS / SSD মানের';
+      }
 
       if (ramErrors > 0 || integrityErrors > 0) {
         status = TestStatus.FAIL;
@@ -383,9 +409,19 @@ export function MemoryStorageTest({
         </div>
 
         <div className="rounded-xl border border-slate-800 bg-[#0A1018] p-3.5">
-          <div className="text-[11px] text-slate-400">ব্রাউজার স্টোরেজ কোটা</div>
-          <div className="font-mono tabular-nums text-base font-semibold text-slate-100 mt-1">
-            {metrics ? metrics.storageQuotaGb : '—'}
+          <div className="text-[11px] text-slate-400">
+            {nativeInfo ? 'আসল মোট স্টোরেজ (বাস টাইপ)' : 'স্টোরেজ কোটা'}
+          </div>
+          <div className="font-mono tabular-nums text-sm sm:text-base font-semibold text-slate-100 mt-1 break-words">
+            {nativeInfo
+              ? `${nativeInfo.storageTotalGb} GB${
+                  nativeInfo.storageBusType && !nativeInfo.storageBusType.startsWith('SELinux')
+                    ? ` · ${nativeInfo.storageBusType}`
+                    : ''
+                }`
+              : metrics
+              ? metrics.storageQuotaGb
+              : '—'}
           </div>
         </div>
       </div>
@@ -412,7 +448,7 @@ export function MemoryStorageTest({
           ফেক 4GB/8GB বা eMMC/UFS হেলথ সম্পর্কে বাস্তব তথ্য:
         </p>
         <p>
-          কোনো ওয়েব ব্রাউজার (বা রুট ছাড়া সাধারণ Android অ্যাপ) eMMC চিপের ভেতরের SMART লাইফটাইম বা সম্পূর্ণ পার্টিশনের হিডেন স্পুফ ১০০% সরাসরি পড়তে পারে না। যদি কোনো বিক্রেতা ফার্মওয়্যার বদলে 4GB/32GB চিপকে 8GB/128GB দেখায়, তাহলে তা পুরোপুরি ধরতে Android-এ সম্পূর্ণ খালি জায়গা ভরে পরীক্ষা করার নেটিভ টুল (যেমন <span className="font-mono text-slate-300">A1 SD Bench / F3 / H2testw</span>) বা টেকনিশিয়ানের বক্স চেক দরকার। আমাদের এই টেস্টটি ব্রাউজারের অনুমোদিত অংশে আসল রাইট/রিড হ্যাশ ও স্পিড মেপে প্রাথমিক অনিয়ম ও ত্রুটি দ্রুত ধরে ফেলে।
+          রুট ছাড়া Android OS/SELinux নিরাপত্তার কারণে eMMC/UFS চিপের ভেতরের কাঁচা SMART লাইফটাইম (০–১০০%) সরাসরি পড়া যায় না। তবে এই অ্যাপে নেটিভ <span className="font-mono text-slate-300">fsync</span> ফ্ল্যাশ বেঞ্চমার্ক, বাস টাইপ (<span className="font-mono text-slate-300">UFS / eMMC</span>) ও বাইট-হ্যাশ যাচাইয়ের মাধ্যমে রিয়েল স্পিড ও ত্রুটি দ্রুত ধরা পড়ে। সম্পূর্ণ খালি জায়গা ভরে স্পুফ পরীক্ষা করতে চাইলে <span className="font-mono text-slate-300">A1 SD Bench / F3</span> ব্যবহার করুন।
         </p>
       </div>
     </div>

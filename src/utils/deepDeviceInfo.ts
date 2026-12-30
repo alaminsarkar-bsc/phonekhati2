@@ -313,14 +313,14 @@ export async function collectDeepDeviceInfo(): Promise<DeepDeviceReport> {
     {
       id: 'software',
       title: 'সিস্টেম ও সফটওয়্যার ভার্সন',
-      subtitle: 'OS, ফোন মডেল, ব্রাউজার ইঞ্জিন ও ভাষা',
+      subtitle: 'OS, ফোন মডেল, রেন্ডার ইঞ্জিন ও ভাষা',
       rows: [
         { label: 'ডিভাইস মডেল (রিপোর্টেড)', value: phoneModel, mono: true },
         { label: 'অপারেটিং সিস্টেম', value: platformName, mono: true },
         { label: 'OS / প্ল্যাটফর্ম ভার্সন', value: osVersion, mono: true },
         { label: 'CPU আর্কিটেকচার ও বিট', value: `${uaHigh.architecture || 'লুকানো'} · ${uaHigh.bitness ? uaHigh.bitness + '-bit' : 'লুকানো'}`, mono: true },
         { label: 'মোবাইল ফর্ম-ফ্যাক্টর', value: uaHigh.mobile === true || /Mobi/i.test(ua) ? 'হ্যাঁ (Mobile)' : 'না (Desktop/Tablet)' },
-        { label: 'ব্রাউজার ভার্সন', value: browserFull, mono: true },
+        { label: 'WebView / রেন্ডার ইঞ্জিন', value: browserFull, mono: true },
         { label: 'ভাষা ও লোকেল', value: `${navigator.language} (${(navigator.languages || []).slice(0, 3).join(', ')})` },
         { label: 'টাইমজোন', value: tz, mono: true },
         { label: 'অটোমেশন / WebDriver', value: navigator.webdriver ? 'সক্রিয় (Automation)' : 'না (স্বাভাবিক ডিভাইস)' },
@@ -343,7 +343,7 @@ export async function collectDeepDeviceInfo(): Promise<DeepDeviceReport> {
           label: 'JS হিপ মেমোরি (ব্যবহৃত / লিমিট)',
           value: perfMem
             ? `${(perfMem.usedJSHeapSize / 1024 ** 2).toFixed(1)} MB / ${(perfMem.jsHeapSizeLimit / 1024 ** 2).toFixed(0)} MB`
-            : 'শুধু Chromium ব্রাউজারে দেখা যায়',
+            : 'শুধু Chromium ইঞ্জিনে দেখা যায়',
           mono: true,
         },
       ],
@@ -369,7 +369,7 @@ export async function collectDeepDeviceInfo(): Promise<DeepDeviceReport> {
       title: 'স্টোরেজ কোটা, ব্যাটারি ও মিডিয়া হার্ডওয়্যার',
       subtitle: 'eMMC/UFS অ্যাক্সেসিবল কোটা ও ক্যামেরা/মাইক সংখ্যা',
       rows: [
-        { label: 'ব্রাউজার স্টোরেজ কোটা', value: quotaText, mono: true },
+        { label: 'অ্যাপ স্টোরেজ কোটা', value: quotaText, mono: true },
         { label: 'বর্তমানে ব্যবহৃত ডেটা', value: usageText, mono: true },
         { label: 'স্টোরেজ পারসিস্টেন্স', value: persistedText },
         { label: 'ব্যাটারি চার্জ লেভেল', value: batLevel, mono: true },

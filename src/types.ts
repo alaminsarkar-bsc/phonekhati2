@@ -63,4 +63,4 @@ export interface SavedReport {
   planAtScan: PlanTier;
 }
 
-export type AppTab = 'scan' | 'info' | 'report' | 'plans' | 'monetize';
+export type AppTab = 'scan' | 'lab' | 'info' | 'report' | 'plans' | 'monetize';

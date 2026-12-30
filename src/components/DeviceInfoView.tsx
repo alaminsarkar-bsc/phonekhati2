@@ -21,14 +21,12 @@ import {
 } from '../utils/nativeBridge';
 
 const LOCKED_HARDWARE_SPECS = [
-  { name: 'eMMC / UFS চিপ মডেল (Samsung / SK Hynix / Micron)', reason: 'লিনাক্স কার্নেল / sysfs থেকে শুধু নেটিভ অ্যাপ পড়তে পারে' },
-  { name: 'NAND ব্যাড-ব্লক ও SMART লাইফটাইম (০–১০০%)', reason: 'Android নিরাপত্তা ও রুট/ড্রাইভার অ্যাক্সেস সীমা' },
-  { name: 'আসল RAM টাইপ (LPDDR4X / LPDDR5) ও ফ্রি স্পেস', reason: 'ব্রাউজার কেবল আনুমানিক GB বাকেট পায়' },
-  { name: 'IMEI 1/2, চিপ সিরিয়াল ও মাদারবোর্ড রিভিশন', reason: 'টেলিফোনি পারমিশন ছাড়া কোনো ওয়েব অ্যাপ পড়তে পারে না' },
-  { name: 'ব্যাটারি সাইকেল কাউন্ট, ভোল্টেজ (mV) ও তাপমাত্রা (°C)', reason: 'শুধু নেটিভ Android/iOS ডায়াগনস্টিক API দেয়' },
-  { name: 'ক্যামেরা সেন্সর মডেল (Sony IMX / Samsung JN1)', reason: 'ব্রাউজার কেবল রেজোলিউশন ও লেন্স সংখ্যা জানায়' },
-  { name: 'SoC এক্স্যাক্ট ক্লক স্পিড ও কোর তাপমাত্রা', reason: 'থার্মাল/সিপিইউ সিস্টেম ফাইল ব্রাউজারে লক করা' },
-  { name: 'Bootloader লক / Root / Knox অবস্থা', reason: 'OS সিকিউরিটি ফ্ল্যাগ শুধু নেটিভ কোডে পাওয়া যায়' },
+  { name: 'NAND ব্যাড-ব্লক ও SMART লাইফটাইম (০–১০০%)', reason: 'রুট ছাড়া Android OS/SELinux কার্নেল ব্লক রেজিস্টার লক রাখে' },
+  { name: 'IMEI 1/2 ও মাদারবোর্ড সিরিয়াল নম্বর', reason: 'Android 10+ নিরাপত্তায় সাধারণ অ্যাপ IMEI পড়তে পারে না' },
+  { name: 'eMMC/UFS কাঁচা চিপ মডেল ও CID (কিছু ফোনে)', reason: 'অনেক ডিভাইসে SELinux পলিসি sysfs/mmc ফাইল ব্লক করে রাখে' },
+  { name: 'ব্যাটারি সাইকেল কাউন্ট (OEM চিপ ডেটা)', reason: 'সব Android নির্মাতা সাইকেল রেজিস্টার পাবলিক API-তে দেয় না' },
+  { name: 'ক্যামেরা সেন্সর ডাই মডেল (Sony IMX / JN1)', reason: 'Camera2 API শুধু লেন্স সংখ্যা, ফোকাল লেংথ ও রেজোলিউশন দেয়' },
+  { name: 'Bootloader লক / Knox / হার্ডওয়্যার ট্রাস্ট ফ্ল্যাগ', reason: 'OS সিকিউরিটি ফ্ল্যাগ সিস্টেম/রুট লেভেলে সীমাবদ্ধ' },
 ];
 
 const DIALER_CODES = [
@@ -201,10 +199,27 @@ export function DeviceInfoView() {
               </div>
             </div>
             <div className="bg-[#0C121B] px-5 py-3.5">
-              <div className="text-[11px] text-slate-400">eMMC / UFS মডেল ও CID</div>
+              <div className="text-[11px] text-slate-400">স্টোরেজ বাস টাইপ (UFS / eMMC) ও কন্ট্রোলার</div>
+              <div className="font-mono text-xs sm:text-sm text-cyan-300 mt-1 break-all">
+                {nativeInfo.storageBusType || 'অজানা'}
+                {nativeInfo.storageBootDevice && !nativeInfo.storageBootDevice.startsWith('SELinux')
+                  ? ` · ${nativeInfo.storageBootDevice}`
+                  : ''}
+              </div>
+            </div>
+            <div className="bg-[#0C121B] px-5 py-3.5">
+              <div className="text-[11px] text-slate-400">eMMC / UFS মডেল, ভেন্ডর ও ভার্সন</div>
               <div className="font-mono text-xs text-slate-100 mt-1 break-all">
                 {nativeInfo.emmcOrUfsModel}
-                {!nativeInfo.emmcCid.startsWith('SELinux') ? ` · ${nativeInfo.emmcCid}` : ''}
+                {nativeInfo.storageVendor && !nativeInfo.storageVendor.startsWith('SELinux')
+                  ? ` · ${nativeInfo.storageVendor}`
+                  : ''}
+                {nativeInfo.storageRev && !nativeInfo.storageRev.startsWith('SELinux')
+                  ? ` · v${nativeInfo.storageRev}`
+                  : ''}
+                {nativeInfo.emmcCid && !nativeInfo.emmcCid.startsWith('SELinux')
+                  ? ` · CID: ${nativeInfo.emmcCid}`
+                  : ''}
               </div>
             </div>
             <div className="bg-[#0C121B] px-5 py-3.5">
@@ -246,7 +261,7 @@ export function DeviceInfoView() {
         </section>
       ) : (
         <div className="rounded-xl border border-cyan-500/25 bg-cyan-950/15 px-4 py-3 text-xs text-cyan-100 leading-relaxed">
-          <strong className="text-cyan-300">APK মোড রেডি:</strong> এখন আপনি ওয়েব প্রিভিউতে আছেন। GitHub-এ পুশ করলেই <span className="font-mono text-cyan-200">GitHub Actions</span> স্বয়ংক্রিয়ভাবে নেটিভ Java ব্রিজসহ <strong>PhoneKhati Android APK</strong> বানিয়ে দেবে—ওই APK ফোনে ইনস্টল করলে আসল মোট RAM, স্টোরেজ, ব্যাটারি তাপমাত্রা/ভোল্টেজ, সেন্সর চিপ নাম ও eMMC রিডিং এই পেজেই চালু হয়ে যাবে।
+          <strong className="text-cyan-300">প্রিভিউ মোড:</strong> Android APK-তে ইনস্টল করা হলে আসল মোট RAM, স্টোরেজ, UFS/eMMC বাস টাইপ, ব্যাটারি তাপমাত্রা/ভোল্টেজ ও ফিজিক্যাল সেন্সর চিপের তালিকা স্বয়ংক্রিয়ভাবে এখানে চালু হবে।
         </div>
       )}
 
@@ -367,7 +382,7 @@ export function DeviceInfoView() {
               <h3 className="text-sm sm:text-base font-semibold text-slate-100">
                 ভিডিও ও অডিও কোডেক ডিকোডার
               </h3>
-              <p className="text-xs text-slate-400 mt-0.5">হার্ডওয়্যার/ব্রাউজার প্লেব্যাক সক্ষমতা</p>
+              <p className="text-xs text-slate-400 mt-0.5">ডিভাইস হার্ডওয়্যার ডিকোডার সক্ষমতা</p>
             </div>
             <div className="divide-y divide-slate-800/70">
               {report.codecs.map((c) => (
@@ -403,10 +418,10 @@ export function DeviceInfoView() {
           <Lock className="w-5 h-5 text-amber-400 mt-0.5 shrink-0" />
           <div>
             <h3 className="text-base font-semibold text-slate-100">
-              eMMC/UFS মডেল ও যেসব তথ্য ব্রাউজার নিরাপত্তায় লক করা (সততা তালিকা)
+              Android OS / SELinux নিরাপত্তায় লক থাকা তথ্য (সততা তালিকা)
             </h3>
             <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
-              Chrome, Safari বা যেকোনো ওয়েব অ্যাপকে Android/iOS নিচের গভীর হার্ডওয়্যার রেজিস্টারগুলো পড়তে দেয় না। এগুলো দেখার জন্য নিচের অফিসিয়াল ডায়াল কোড ও নেটিভ Android টুল ব্যবহার করুন।
+              রুট ছাড়া কোনো সাধারণ Android অ্যাপ নিচের সিস্টেম রেজিস্টারগুলো সরাসরি পড়তে পারে না। প্রয়োজনে নিচের অফিসিয়াল সার্ভিস ডায়াল কোড ব্যবহার করুন।
             </p>
           </div>
         </div>

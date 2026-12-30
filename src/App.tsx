@@ -19,6 +19,7 @@ import {
   ClipboardCheck,
   HardDrive,
   Cpu,
+  Wrench,
 } from 'lucide-react';
 import {
   AdConfig,
@@ -56,6 +57,7 @@ import { AdSlot } from './components/AdSlot';
 import { MemoryStorageTest } from './components/tests/MemoryStorageTest';
 import { AutoPilotRunner } from './components/AutoPilotRunner';
 import { DeviceInfoView } from './components/DeviceInfoView';
+import { HardwareLabView } from './components/HardwareLabView';
 import roboticScannerImg from './assets/images/robotic_phone_scanner_1798570362600.jpg';
 import appIconMark from './assets/images/phonekhati_icon_mark.png';
 
@@ -229,6 +231,7 @@ export default function App() {
 
   const navItems: Array<{ id: AppTab; label: string; mobileLabel: string; icon: typeof Activity }> = [
     { id: 'scan', label: 'স্ক্যান', mobileLabel: 'স্ক্যান', icon: Activity },
+    { id: 'lab', label: 'ল্যাব', mobileLabel: 'ল্যাব', icon: Wrench },
     { id: 'info', label: 'ডিভাইস ইনফো', mobileLabel: 'ইনফো', icon: Cpu },
     { id: 'report', label: 'রিপোর্ট', mobileLabel: 'রিপোর্ট', icon: FileBadge2 },
     { id: 'plans', label: 'প্যাকেজ', mobileLabel: 'প্যাকেজ', icon: Crown },
@@ -508,6 +511,8 @@ export default function App() {
           </div>
         )}
 
+        {tab === 'lab' && <HardwareLabView />}
+
         {tab === 'info' && <DeviceInfoView />}
 
         {tab === 'report' && (
@@ -564,7 +569,7 @@ export default function App() {
             ফোন খাঁটি — স্মার্টফোন ডায়াগনস্টিক ও QR রিপোর্ট
           </span>
           <span>
-            সকল পরীক্ষা সরাসরি আপনার ডিভাইসের ব্রাউজারে সম্পন্ন হয়
+            সকল পরীক্ষা সরাসরি আপনার ডিভাইসে অফলাইনে সম্পন্ন হয়
           </span>
         </div>
       </footer>
@@ -574,7 +579,7 @@ export default function App() {
         aria-label="মোবাইল নেভিগেশন"
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#060A10]/95 backdrop-blur-md border-t border-slate-800/90 pb-safe"
       >
-        <div className="grid grid-cols-5 h-14">
+        <div className="grid grid-cols-6 h-14">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;

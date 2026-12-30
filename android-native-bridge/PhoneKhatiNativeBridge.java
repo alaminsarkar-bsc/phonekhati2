@@ -1,23 +1,40 @@
 package com.phonekhati.app;
 
 import android.app.ActivityManager;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothManager;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.hardware.Sensor;
 import android.hardware.SensorManager;
 import android.hardware.camera2.CameraManager;
+import android.location.LocationManager;
+import android.net.ConnectivityManager;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
+import android.net.wifi.WifiInfo;
+import android.net.wifi.WifiManager;
+import android.nfc.NfcAdapter;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.StatFs;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.speech.tts.TextToSpeech;
+import android.telephony.CellSignalStrength;
+import android.telephony.SignalStrength;
+import android.telephony.TelephonyManager;
 import android.util.Base64;
 import android.view.Display;
 import android.view.WindowManager;
@@ -295,6 +312,168 @@ public class PhoneKhatiNativeBridge implements TextToSpeech.OnInitListener {
         }
     }
 
+    private String readSystemProp(String key) {
+        try {
+            Class<?> sp = Class.forName("android.os.SystemProperties");
+            java.lang.reflect.Method get = sp.getMethod("get", String.class, String.class);
+            Object val = get.invoke(null, key, "");
+            if (val instanceof String) {
+                String s = ((String) val).trim();
+                if (!s.isEmpty()) return s;
+            }
+        } catch (Exception ignored) {}
+        return "";
+    }
+
+    private String detectStorageBusType(String bootDevice, String emmcModel) {
+        String combined = (bootDevice + " " + emmcModel).toLowerCase(Locale.ROOT);
+        if (combined.contains("ufshc") || combined.contains("ufs") || combined.contains("/sda")) {
+            return "UFS";
+        }
+        if (combined.contains("sdhci") || combined.contains("mmc") || combined.contains("emmc")) {
+            return "eMMC";
+        }
+        try {
+            File f = new File("/sys/block/sda");
+            if (f.exists()) return "UFS";
+        } catch (Exception ignored) {}
+        try {
+            File f = new File("/sys/block/mmcblk0");
+            if (f.exists()) return "eMMC";
+        } catch (Exception ignored) {}
+        BufferedReader br = null;
+        try {
+            br = new BufferedReader(new FileReader("/proc/mounts"));
+            String line;
+            while ((line = br.readLine()) != null) {
+                if (line.contains(" /data ")) {
+                    String lower = line.toLowerCase(Locale.ROOT);
+                    if (lower.contains("sda") || lower.contains("ufs")) return "UFS";
+                    if (lower.contains("mmcblk") || lower.contains("emmc")) return "eMMC";
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            try { if (br != null) br.close(); } catch (Exception ignored) {}
+        }
+        return "SELinux / OS নিরাপত্তায় লক করা";
+    }
+
+    private String inferFlashTier(double writeMb, double readMb, String busType) {
+        if ("UFS".equals(busType)) {
+            if (writeMb >= 450 && readMb >= 900) return "UFS 3.x / 4.0 মানের (বেঞ্চমার্ক)";
+            if (writeMb >= 180 && readMb >= 450) return "UFS 2.1 / 2.2 মানের (বেঞ্চমার্ক)";
+            return "UFS 2.0 / 2.1 মানের (বেঞ্চমার্ক)";
+        }
+        if ("eMMC".equals(busType)) {
+            if (writeMb >= 80 && readMb >= 200) return "eMMC 5.1 মানের (বেঞ্চমার্ক)";
+            return "eMMC 4.5 / 5.0 মানের (বেঞ্চমার্ক)";
+        }
+        if (writeMb >= 450 && readMb >= 900) return "সম্ভাব্য UFS 3.x / 4.0 (বেঞ্চমার্ক)";
+        if (writeMb >= 180 && readMb >= 450) return "সম্ভাব্য UFS 2.1 / 2.2 (বেঞ্চমার্ক)";
+        if (writeMb >= 70 && readMb >= 200) return "সম্ভাব্য eMMC 5.1 / UFS 2.0 (বেঞ্চমার্ক)";
+        return "সম্ভাব্য eMMC / ধীর ফ্ল্যাশ (বেঞ্চমার্ক)";
+    }
+
+    @JavascriptInterface
+    public String runNativeStorageBench(int sizeMb) {
+        int clampedMb = Math.max(8, Math.min(128, sizeMb));
+        File tmpFile = new File(context.getCacheDir(), "pk_flash_bench.bin");
+        int blockSize = 1024 * 1024; // 1 MB chunk
+        byte[] writeBuf = new byte[blockSize];
+        byte[] readBuf = new byte[blockSize];
+        long[] expectedSums = new long[clampedMb];
+        int errors = 0;
+
+        try {
+            long writeStart = System.nanoTime();
+            FileOutputStream fos = new FileOutputStream(tmpFile);
+            try {
+                for (int m = 0; m < clampedMb; m++) {
+                    int seed = (m + 1) * 0x45d9f3b;
+                    long sum = 0;
+                    for (int i = 0; i < blockSize; i += 4) {
+                        seed ^= (seed << 13);
+                        seed ^= (seed >>> 17);
+                        seed ^= (seed << 5);
+                        byte b0 = (byte) (seed & 0xff);
+                        byte b1 = (byte) ((seed >>> 8) & 0xff);
+                        byte b2 = (byte) ((seed >>> 16) & 0xff);
+                        byte b3 = (byte) ((seed >>> 24) & 0xff);
+                        writeBuf[i] = b0;
+                        writeBuf[i + 1] = b1;
+                        writeBuf[i + 2] = b2;
+                        writeBuf[i + 3] = b3;
+                        if ((i & 63) == 0) {
+                            sum = (sum * 31L) + (seed & 0xffffffffL);
+                        }
+                    }
+                    expectedSums[m] = sum;
+                    fos.write(writeBuf, 0, blockSize);
+                }
+                fos.flush();
+                fos.getFD().sync(); // Force real flush to eMMC/UFS silicon
+            } finally {
+                try { fos.close(); } catch (Exception ignored) {}
+            }
+            double writeSec = Math.max(0.01, (System.nanoTime() - writeStart) / 1_000_000_000.0);
+            double writeMbPerSec = Math.round((clampedMb / writeSec) * 10.0) / 10.0;
+
+            long readStart = System.nanoTime();
+            java.io.FileInputStream fis = new java.io.FileInputStream(tmpFile);
+            try {
+                for (int m = 0; m < clampedMb; m++) {
+                    int offset = 0;
+                    while (offset < blockSize) {
+                        int n = fis.read(readBuf, offset, blockSize - offset);
+                        if (n <= 0) break;
+                        offset += n;
+                    }
+                    if (offset != blockSize) {
+                        errors++;
+                        continue;
+                    }
+                    long sum = 0;
+                    for (int i = 0; i < blockSize; i += 64) {
+                        long val = ((long) (readBuf[i] & 0xff))
+                                | ((long) (readBuf[i + 1] & 0xff) << 8)
+                                | ((long) (readBuf[i + 2] & 0xff) << 16)
+                                | ((long) (readBuf[i + 3] & 0xff) << 24);
+                        sum = (sum * 31L) + val;
+                    }
+                    if (sum != expectedSums[m]) errors++;
+                }
+            } finally {
+                try { fis.close(); } catch (Exception ignored) {}
+            }
+            double readSec = Math.max(0.01, (System.nanoTime() - readStart) / 1_000_000_000.0);
+            double readMbPerSec = Math.round((clampedMb / readSec) * 10.0) / 10.0;
+
+            String bootDev = readSystemProp("ro.boot.bootdevice");
+            String emmcModel = readFirstSysFile(new String[]{
+                "/sys/block/mmcblk0/device/name",
+                "/sys/class/block/sda/device/model",
+                "/sys/block/sda/device/model"
+            });
+            String busType = detectStorageBusType(bootDev, emmcModel);
+
+            JSONObject out = new JSONObject();
+            out.put("sizeMb", clampedMb);
+            out.put("writeMbPerSec", writeMbPerSec);
+            out.put("readMbPerSec", readMbPerSec);
+            out.put("errors", errors);
+            out.put("busType", busType);
+            out.put("inferredTier", inferFlashTier(writeMbPerSec, readMbPerSec, busType));
+            return out.toString();
+        } catch (Exception e) {
+            return "{}";
+        } finally {
+            try {
+                if (tmpFile.exists()) tmpFile.delete();
+            } catch (Exception ignored) {}
+        }
+    }
+
     @JavascriptInterface
     public String getHardwareSnapshot() {
         try {
@@ -331,16 +510,37 @@ public class PhoneKhatiNativeBridge implements TextToSpeech.OnInitListener {
             json.put("storageTotalGb", totalGb);
             json.put("storageFreeGb", freeGb);
 
+            String bootDevice = readSystemProp("ro.boot.bootdevice");
             String emmcModel = readFirstSysFile(new String[]{
-                "/sys/block/mmcblk0/device/name",
                 "/sys/class/block/sda/device/model",
                 "/sys/block/sda/device/model",
-                "/sys/class/block/mmcblk0/device/name"
+                "/sys/block/mmcblk0/device/name",
+                "/sys/class/block/mmcblk0/device/name",
+                "/sys/devices/platform/bootdevice/mmc_host/mmc0/mmc0:0001/name"
+            });
+            String storageVendor = readFirstSysFile(new String[]{
+                "/sys/class/block/sda/device/vendor",
+                "/sys/block/sda/device/vendor",
+                "/sys/block/mmcblk0/device/manfid",
+                "/sys/class/block/mmcblk0/device/manfid"
+            });
+            String storageRev = readFirstSysFile(new String[]{
+                "/sys/class/block/sda/device/spec_version",
+                "/sys/class/block/sda/device/rev",
+                "/sys/block/sda/device/rev",
+                "/sys/block/mmcblk0/device/rev",
+                "/sys/block/mmcblk0/device/hwrev"
             });
             String emmcCid = readFirstSysFile(new String[]{
                 "/sys/block/mmcblk0/device/cid",
                 "/sys/class/block/mmcblk0/device/cid"
             });
+            String busType = detectStorageBusType(bootDevice, emmcModel);
+
+            json.put("storageBusType", busType);
+            json.put("storageBootDevice", !bootDevice.isEmpty() ? bootDevice : "SELinux / OS নিরাপত্তায় লক করা");
+            json.put("storageVendor", storageVendor);
+            json.put("storageRev", storageRev);
             json.put("emmcOrUfsModel", emmcModel);
             json.put("emmcCid", emmcCid);
 
@@ -412,6 +612,389 @@ public class PhoneKhatiNativeBridge implements TextToSpeech.OnInitListener {
             json.put("cameraCount", camCount);
 
             return json.toString();
+        } catch (Exception e) {
+            return "{}";
+        }
+    }
+
+    @JavascriptInterface
+    public String getChargerTelemetry() {
+        try {
+            JSONObject out = new JSONObject();
+            Intent bat = context.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            int level = bat != null ? bat.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) : -1;
+            int scale = bat != null ? bat.getIntExtra(BatteryManager.EXTRA_SCALE, 100) : 100;
+            int pct = (level >= 0 && scale > 0) ? (level * 100) / scale : -1;
+            int tempTenths = bat != null ? bat.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) : 0;
+            int voltageMv = bat != null ? bat.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) : 0;
+            int plugged = bat != null ? bat.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) : 0;
+            int status = bat != null ? bat.getIntExtra(BatteryManager.EXTRA_STATUS, -1) : -1;
+            int health = bat != null ? bat.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN) : BatteryManager.BATTERY_HEALTH_UNKNOWN;
+
+            BatteryManager bm = (BatteryManager) context.getSystemService(Context.BATTERY_SERVICE);
+            int currentUa = bm != null ? bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) : 0;
+            int avgUa = bm != null ? bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE) : 0;
+
+            boolean hasCurrent = currentUa != Integer.MIN_VALUE && currentUa != 0;
+            // Some phones report mA instead of uA; normalize safely
+            double rawMa = hasCurrent ? currentUa / 1000.0 : 0.0;
+            if (hasCurrent && Math.abs(currentUa) < 15000 && Math.abs(currentUa) > 10) {
+                rawMa = currentUa;
+            }
+            double absMa = Math.abs(rawMa);
+            double watts = (voltageMv > 0 && hasCurrent)
+                ? Math.round(((voltageMv / 1000.0) * (absMa / 1000.0)) * 100.0) / 100.0
+                : 0.0;
+
+            double avgMa = (avgUa != Integer.MIN_VALUE && avgUa != 0)
+                ? (Math.abs(avgUa) < 15000 && Math.abs(avgUa) > 10 ? Math.abs(avgUa) : Math.abs(avgUa / 1000.0))
+                : 0.0;
+
+            String pluggedText = "ডিসচার্জিং (ব্যাটারি)";
+            if (plugged == BatteryManager.BATTERY_PLUGGED_AC) pluggedText = "AC চার্জার";
+            else if (plugged == BatteryManager.BATTERY_PLUGGED_USB) pluggedText = "USB পোর্ট";
+            else if (plugged == BatteryManager.BATTERY_PLUGGED_WIRELESS) pluggedText = "ওয়্যারলেস চার্জার";
+
+            boolean isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL || plugged > 0;
+
+            out.put("level", pct);
+            out.put("tempC", Math.round((tempTenths / 10.0) * 10.0) / 10.0);
+            out.put("voltageMv", voltageMv);
+            out.put("currentMa", hasCurrent ? Math.round(rawMa) : JSONObject.NULL);
+            out.put("avgCurrentMa", avgMa > 0 ? Math.round(avgMa) : JSONObject.NULL);
+            out.put("watts", hasCurrent ? watts : JSONObject.NULL);
+            out.put("pluggedType", pluggedText);
+            out.put("charging", isCharging);
+            out.put("health", batteryHealthText(health));
+            out.put("full", status == BatteryManager.BATTERY_STATUS_FULL);
+            return out.toString();
+        } catch (Exception e) {
+            return "{}";
+        }
+    }
+
+    private String networkTypeLabel(int type) {
+        switch (type) {
+            case TelephonyManager.NETWORK_TYPE_NR: return "5G (NR)";
+            case TelephonyManager.NETWORK_TYPE_LTE: return "4G (LTE)";
+            case TelephonyManager.NETWORK_TYPE_HSPAP:
+            case TelephonyManager.NETWORK_TYPE_HSPA:
+            case TelephonyManager.NETWORK_TYPE_UMTS: return "3G (HSPA/UMTS)";
+            case TelephonyManager.NETWORK_TYPE_EDGE:
+            case TelephonyManager.NETWORK_TYPE_GPRS: return "2G (EDGE/GPRS)";
+            default: return "অজানা / ডেটা বন্ধ";
+        }
+    }
+
+    @JavascriptInterface
+    public String getNetworkLabSnapshot() {
+        try {
+            JSONObject out = new JSONObject();
+
+            // Connectivity transport
+            String transport = "অফলাইন";
+            try {
+                ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    NetworkCapabilities caps = cm.getNetworkCapabilities(cm.getActiveNetwork());
+                    if (caps != null) {
+                        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) transport = "Wi-Fi";
+                        else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) transport = "মোবাইল ডেটা";
+                        else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) transport = "Ethernet";
+                        else transport = "সংযুক্ত";
+                    }
+                }
+            } catch (Exception ignored) {}
+            out.put("activeTransport", transport);
+
+            // Airplane Mode
+            boolean airplane = false;
+            try {
+                airplane = Settings.Global.getInt(context.getContentResolver(), Settings.Global.AIRPLANE_MODE_ON, 0) != 0;
+            } catch (Exception ignored) {}
+            out.put("airplaneMode", airplane);
+
+            // Wi-Fi
+            boolean wifiEnabled = false;
+            boolean wifiConnected = false;
+            int wifiLinkMbps = -1;
+            int wifiFreqMhz = -1;
+            int wifiRssiDbm = -127;
+            try {
+                WifiManager wm = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                if (wm != null) {
+                    wifiEnabled = wm.isWifiEnabled();
+                    WifiInfo info = wm.getConnectionInfo();
+                    if (info != null && info.getNetworkId() != -1) {
+                        wifiConnected = true;
+                        wifiLinkMbps = info.getLinkSpeed();
+                        wifiFreqMhz = info.getFrequency();
+                        wifiRssiDbm = info.getRssi();
+                    }
+                }
+            } catch (Exception ignored) {}
+            out.put("wifiEnabled", wifiEnabled);
+            out.put("wifiConnected", wifiConnected);
+            out.put("wifiLinkMbps", wifiLinkMbps);
+            out.put("wifiFreqMhz", wifiFreqMhz);
+            out.put("wifiRssiDbm", wifiRssiDbm);
+
+            // Cellular / SIM
+            int simCount = 0;
+            String carrierName = "পাওয়া যায়নি";
+            String netType = "—";
+            Object cellularDbm = JSONObject.NULL;
+            try {
+                TelephonyManager tm = (TelephonyManager) context.getSystemService(Context.TELEPHONY_SERVICE);
+                if (tm != null) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        simCount = tm.getActiveModemCount();
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        simCount = tm.getPhoneCount();
+                    } else {
+                        simCount = 1;
+                    }
+                    String op = tm.getNetworkOperatorName();
+                    if (op != null && !op.trim().isEmpty()) carrierName = op.trim();
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                            netType = networkTypeLabel(tm.getDataNetworkType());
+                        }
+                    } catch (SecurityException ignored) {
+                        netType = "পারমিশন প্রয়োজন";
+                    }
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            SignalStrength ss = tm.getSignalStrength();
+                            if (ss != null) {
+                                List<CellSignalStrength> list = ss.getCellSignalStrengths();
+                                if (list != null && !list.isEmpty()) {
+                                    int dbm = list.get(0).getDbm();
+                                    if (dbm < 0 && dbm > -150) cellularDbm = dbm;
+                                }
+                            }
+                        }
+                    } catch (Exception ignored) {}
+                }
+            } catch (Exception ignored) {}
+            out.put("simCount", simCount);
+            out.put("carrierName", carrierName);
+            out.put("networkType", netType);
+            out.put("cellularDbm", cellularDbm);
+
+            // Bluetooth
+            boolean btSupported = false;
+            boolean btEnabled = false;
+            try {
+                BluetoothManager btm = (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
+                BluetoothAdapter bta = btm != null ? btm.getAdapter() : null;
+                if (bta != null) {
+                    btSupported = true;
+                    btEnabled = bta.isEnabled();
+                }
+            } catch (Exception ignored) {}
+            out.put("btSupported", btSupported);
+            out.put("btEnabled", btEnabled);
+
+            // NFC
+            boolean nfcSupported = false;
+            boolean nfcEnabled = false;
+            try {
+                NfcAdapter nfc = NfcAdapter.getDefaultAdapter(context);
+                if (nfc != null) {
+                    nfcSupported = true;
+                    nfcEnabled = nfc.isEnabled();
+                }
+            } catch (Exception ignored) {}
+            out.put("nfcSupported", nfcSupported);
+            out.put("nfcEnabled", nfcEnabled);
+
+            // GPS
+            boolean gpsSupported = false;
+            boolean gpsEnabled = false;
+            try {
+                PackageManager pm = context.getPackageManager();
+                gpsSupported = pm != null && pm.hasSystemFeature(PackageManager.FEATURE_LOCATION_GPS);
+                LocationManager lm = (LocationManager) context.getSystemService(Context.LOCATION_SERVICE);
+                if (lm != null) {
+                    gpsEnabled = lm.isProviderEnabled(LocationManager.GPS_PROVIDER);
+                }
+            } catch (Exception ignored) {}
+            out.put("gpsSupported", gpsSupported);
+            out.put("gpsEnabled", gpsEnabled);
+
+            return out.toString();
+        } catch (Exception e) {
+            return "{}";
+        }
+    }
+
+    @JavascriptInterface
+    public boolean vibratePattern(String mode) {
+        try {
+            Vibrator vib = null;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                VibratorManager vm = (VibratorManager) context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+                if (vm != null) vib = vm.getDefaultVibrator();
+            } else {
+                vib = (Vibrator) context.getSystemService(Context.VIBRATOR_SERVICE);
+            }
+            if (vib == null || !vib.hasVibrator()) return false;
+
+            if ("stop".equals(mode)) {
+                vib.cancel();
+                return true;
+            }
+
+            long[] pattern;
+            switch (mode != null ? mode : "short") {
+                case "double":
+                    pattern = new long[]{0, 90, 80, 90};
+                    break;
+                case "heavy":
+                    pattern = new long[]{0, 550};
+                    break;
+                case "pulse":
+                    pattern = new long[]{0, 120, 70, 120, 70, 120, 70, 180};
+                    break;
+                case "sos":
+                    pattern = new long[]{0, 90, 60, 90, 60, 90, 140, 260, 60, 260, 60, 260, 140, 90, 60, 90, 60, 90};
+                    break;
+                default:
+                    pattern = new long[]{0, 110};
+                    break;
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vib.vibrate(VibrationEffect.createWaveform(pattern, -1));
+            } else {
+                vib.vibrate(pattern, -1);
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    @JavascriptInterface
+    public String getSecurityCheck() {
+        try {
+            JSONObject out = new JSONObject();
+            JSONArray indicators = new JSONArray();
+
+            // 1. Check common root binaries
+            String[] suPaths = new String[]{
+                "/system/bin/su",
+                "/system/xbin/su",
+                "/sbin/su",
+                "/system/sd/xbin/su",
+                "/system/bin/failsafe/su",
+                "/data/local/su",
+                "/data/local/bin/su",
+                "/data/local/xbin/su",
+                "/su/bin/su"
+            };
+            boolean hasSu = false;
+            for (String p : suPaths) {
+                try {
+                    if (new File(p).exists()) {
+                        hasSu = true;
+                        indicators.put("Root বাইনারি পাওয়া গেছে: " + p);
+                    }
+                } catch (Exception ignored) {}
+            }
+
+            // 2. Check root management packages
+            String[] rootPkgs = new String[]{
+                "com.topjohnwu.magisk",
+                "eu.chainfire.supersu",
+                "com.koushikdutta.superuser",
+                "com.noshufou.android.su",
+                "me.weishu.kernelsu"
+            };
+            PackageManager pm = context.getPackageManager();
+            boolean hasRootApp = false;
+            for (String pkg : rootPkgs) {
+                try {
+                    if (pm != null) {
+                        pm.getPackageInfo(pkg, 0);
+                        hasRootApp = true;
+                        indicators.put("Root ম্যানেজার অ্যাপ শনাক্ত: " + pkg);
+                    }
+                } catch (Exception ignored) {}
+            }
+
+            // 3. Build tags (test-keys hints custom/unsigned ROM)
+            String tags = Build.TAGS != null ? Build.TAGS : "";
+            boolean testKeys = tags.contains("test-keys");
+            if (testKeys) {
+                indicators.put("কাস্টম/আনসাইনড বিল্ড ট্যাগ (test-keys)");
+            }
+
+            // 4. Developer Options & USB Debugging (ADB)
+            boolean devEnabled = false;
+            boolean adbEnabled = false;
+            try {
+                devEnabled = Settings.Global.getInt(context.getContentResolver(), Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) != 0;
+            } catch (Exception ignored) {}
+            try {
+                adbEnabled = Settings.Global.getInt(context.getContentResolver(), Settings.Global.ADB_ENABLED, 0) != 0;
+            } catch (Exception ignored) {}
+            if (adbEnabled) {
+                indicators.put("USB Debugging (ADB) চালু আছে");
+            }
+
+            // 5. Emulator / Virtual device check
+            String fingerprint = Build.FINGERPRINT != null ? Build.FINGERPRINT.toLowerCase(Locale.ROOT) : "";
+            String model = Build.MODEL != null ? Build.MODEL.toLowerCase(Locale.ROOT) : "";
+            String brand = Build.BRAND != null ? Build.BRAND.toLowerCase(Locale.ROOT) : "";
+            boolean isEmulator = fingerprint.startsWith("generic")
+                || fingerprint.contains("vbox")
+                || fingerprint.contains("test-keys") && model.contains("sdk")
+                || model.contains("emulator")
+                || model.contains("android sdk built for")
+                || (brand.startsWith("generic") && Build.DEVICE != null && Build.DEVICE.toLowerCase(Locale.ROOT).startsWith("generic"));
+            if (isEmulator) {
+                indicators.put("ভার্চুয়াল ডিভাইস / এমুলেটর ফিঙ্গারপ্রিন্ট");
+            }
+
+            // 6. Verified boot state hint (best-effort)
+            String bootState = readSystemProp("ro.boot.verifiedbootstate");
+            String flashLocked = readSystemProp("ro.boot.flash.locked");
+            if ("orange".equalsIgnoreCase(bootState) || "0".equals(flashLocked)) {
+                indicators.put("Bootloader আনলকড ইঙ্গিত (" + (bootState.isEmpty() ? "flash.locked=0" : bootState) + ")");
+            }
+
+            // 7. Debuggable build note (normal for dev/debug APK)
+            boolean debuggableApp = false;
+            try {
+                ApplicationInfo ai = context.getApplicationInfo();
+                debuggableApp = (ai.flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+            } catch (Exception ignored) {}
+
+            int riskScore = 0;
+            if (hasSu || hasRootApp) riskScore += 55;
+            if (testKeys) riskScore += 20;
+            if (isEmulator) riskScore += 25;
+            if ("orange".equalsIgnoreCase(bootState) || "0".equals(flashLocked)) riskScore += 35;
+            if (adbEnabled) riskScore += 15;
+            else if (devEnabled) riskScore += 5;
+            if (riskScore > 100) riskScore = 100;
+
+            String riskLevel = riskScore >= 40 ? "উচ্চ ঝুঁকি" : riskScore >= 15 ? "মাঝারি সতর্কতা" : "নিরাপদ";
+
+            out.put("isRootedHint", hasSu || hasRootApp);
+            out.put("devOptionsEnabled", devEnabled);
+            out.put("usbDebuggingEnabled", adbEnabled);
+            out.put("testKeysBuild", testKeys);
+            out.put("isEmulator", isEmulator);
+            out.put("verifiedBootState", !bootState.isEmpty() ? bootState : "OS-লকড");
+            out.put("bootloaderUnlockedHint", "orange".equalsIgnoreCase(bootState) || "0".equals(flashLocked));
+            out.put("debuggableApp", debuggableApp);
+            out.put("riskScore", riskScore);
+            out.put("riskLevel", riskLevel);
+            out.put("indicators", indicators);
+            return out.toString();
         } catch (Exception e) {
             return "{}";
         }

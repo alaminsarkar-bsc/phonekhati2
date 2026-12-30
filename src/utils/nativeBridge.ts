@@ -21,6 +21,10 @@ export interface NativeHardwareSnapshot {
   ramAvailMb: number;
   storageTotalGb: number;
   storageFreeGb: number;
+  storageBusType?: string;
+  storageBootDevice?: string;
+  storageVendor?: string;
+  storageRev?: string;
   emmcOrUfsModel: string;
   emmcCid: string;
   batteryLevel: number;
@@ -35,8 +39,71 @@ export interface NativeHardwareSnapshot {
   cameraCount: number;
 }
 
+export interface NativeStorageBenchResult {
+  sizeMb: number;
+  writeMbPerSec: number;
+  readMbPerSec: number;
+  errors: number;
+  busType: string;
+  inferredTier: string;
+}
+
+export interface ChargerTelemetry {
+  level: number;
+  tempC: number;
+  voltageMv: number;
+  currentMa: number | null;
+  avgCurrentMa: number | null;
+  watts: number | null;
+  pluggedType: string;
+  charging: boolean;
+  health: string;
+  full: boolean;
+}
+
+export interface NetworkLabSnapshot {
+  activeTransport: string;
+  airplaneMode: boolean;
+  wifiEnabled: boolean;
+  wifiConnected: boolean;
+  wifiLinkMbps: number;
+  wifiFreqMhz: number;
+  wifiRssiDbm: number;
+  simCount: number;
+  carrierName: string;
+  networkType: string;
+  cellularDbm: number | null;
+  btSupported: boolean;
+  btEnabled: boolean;
+  nfcSupported: boolean;
+  nfcEnabled: boolean;
+  gpsSupported: boolean;
+  gpsEnabled: boolean;
+}
+
+export interface SecurityCheckResult {
+  isRootedHint: boolean;
+  devOptionsEnabled: boolean;
+  usbDebuggingEnabled: boolean;
+  testKeysBuild: boolean;
+  isEmulator: boolean;
+  verifiedBootState: string;
+  bootloaderUnlockedHint: boolean;
+  debuggableApp: boolean;
+  riskScore: number;
+  riskLevel: string;
+  indicators: string[];
+}
+
+export type VibrateMode = 'short' | 'double' | 'heavy' | 'pulse' | 'sos' | 'stop';
+
 interface PhoneKhatiNativeGlobal {
   getHardwareSnapshot?: () => string;
+  runNativeStorageBench?: (sizeMb: number) => string;
+  getChargerTelemetry?: () => string;
+  getNetworkLabSnapshot?: () => string;
+  vibratePattern?: (mode: string) => boolean;
+  getSecurityCheck?: () => string;
   speak?: (text: string) => void;
   stopSpeak?: () => void;
   savePngReport?: (dataUrl: string, fileName: string) => boolean;
@@ -126,4 +193,72 @@ export function nativeShareText(title: string, text: string): boolean {
     }
   }
   return false;
+}
+
+export function runNativeStorageBench(sizeMb: number): NativeStorageBenchResult | null {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.runNativeStorageBench === 'function') {
+    try {
+      const raw = window.PhoneKhatiNative.runNativeStorageBench(sizeMb);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as NativeStorageBenchResult;
+      if (!parsed || typeof parsed.writeMbPerSec !== 'number') return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function readChargerTelemetry(): ChargerTelemetry | null {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.getChargerTelemetry === 'function') {
+    try {
+      const raw = window.PhoneKhatiNative.getChargerTelemetry();
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as ChargerTelemetry;
+      return typeof parsed?.voltageMv === 'number' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function readNetworkLabSnapshot(): NetworkLabSnapshot | null {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.getNetworkLabSnapshot === 'function') {
+    try {
+      const raw = window.PhoneKhatiNative.getNetworkLabSnapshot();
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as NetworkLabSnapshot;
+      return typeof parsed?.activeTransport === 'string' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function nativeVibratePattern(mode: VibrateMode): boolean {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.vibratePattern === 'function') {
+    try {
+      return Boolean(window.PhoneKhatiNative.vibratePattern(mode));
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function readSecurityCheck(): SecurityCheckResult | null {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.getSecurityCheck === 'function') {
+    try {
+      const raw = window.PhoneKhatiNative.getSecurityCheck();
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as SecurityCheckResult;
+      return typeof parsed?.riskScore === 'number' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
