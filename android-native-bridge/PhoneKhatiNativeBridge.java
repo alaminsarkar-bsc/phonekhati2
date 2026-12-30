@@ -1394,4 +1394,14 @@ public class PhoneKhatiNativeBridge implements TextToSpeech.OnInitListener {
         }
         return false;
     }
+
+    @JavascriptInterface
+    public boolean connectToHotspotWifi(String ssid, String password) {
+        return shareServer != null && shareServer.connectToHotspotWifi(ssid, password);
+    }
+
+    @JavascriptInterface
+    public void disconnectJoinedHotspot() {
+        if (shareServer != null) shareServer.disconnectJoinedHotspot();
+    }
 }

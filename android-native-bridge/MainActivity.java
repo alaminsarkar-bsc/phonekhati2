@@ -107,6 +107,11 @@ public class MainActivity extends BridgeActivity {
                 list.add(Manifest.permission.READ_EXTERNAL_STORAGE);
             }
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                list.add(Manifest.permission.CAMERA);
+            }
+        }
         return list.toArray(new String[0]);
     }
 
@@ -197,6 +202,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onDestroy() {
         if (shareServer != null) {
+            shareServer.disconnectJoinedHotspot();
             shareServer.stopLocalHotspot();
             shareServer.stop();
         }

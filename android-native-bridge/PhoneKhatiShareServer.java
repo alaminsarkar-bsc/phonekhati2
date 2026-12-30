@@ -15,10 +15,15 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.net.Uri;
 import android.net.wifi.SoftApConfiguration;
 import android.net.wifi.WifiConfiguration;
 import android.net.wifi.WifiManager;
+import android.net.wifi.WifiNetworkSpecifier;
 import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
@@ -1196,6 +1201,137 @@ public class PhoneKhatiShareServer {
         hotspotReservation = null;
     }
 
+    private volatile ConnectivityManager.NetworkCallback hotspotJoinCallback = null;
+    private volatile boolean joiningHotspot = false;
+    private volatile String joinStatus = "";
+
+    public boolean connectToHotspotWifi(final String ssid, final String password) {
+        if (ssid == null || ssid.trim().isEmpty()) return false;
+        final String cleanSsid = ssid.trim();
+        final String cleanPass = password != null ? password : "";
+        disconnectJoinedHotspot();
+        joiningHotspot = true;
+        joinStatus = "হটস্পটে যুক্ত হচ্ছে: " + cleanSsid;
+        toast(joinStatus);
+
+        mainHandler.post(() -> {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+                    if (cm == null) {
+                        joiningHotspot = false;
+                        joinStatus = "সংযোগ করা যায়নি";
+                        return;
+                    }
+                    WifiNetworkSpecifier.Builder specBuilder = new WifiNetworkSpecifier.Builder().setSsid(cleanSsid);
+                    if (!cleanPass.isEmpty()) {
+                        specBuilder.setWpa2Passphrase(cleanPass);
+                    }
+                    NetworkRequest req = new NetworkRequest.Builder()
+                        .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                        .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                        .setNetworkSpecifier(specBuilder.build())
+                        .build();
+
+                    ConnectivityManager.NetworkCallback cb = new ConnectivityManager.NetworkCallback() {
+                        @Override
+                        public void onAvailable(Network network) {
+                            super.onAvailable(network);
+                            try {
+                                cm.bindProcessToNetwork(network);
+                            } catch (Exception ignored) {}
+                            joiningHotspot = false;
+                            joinStatus = "যুক্ত হয়েছে: " + cleanSsid;
+                            toast("হটস্পটে যুক্ত হয়েছে! প্রেরক খোঁজা হচ্ছে...");
+                            start();
+                            mainHandler.postDelayed(() -> scanNearbyPeers(), 600);
+                            mainHandler.postDelayed(() -> scanNearbyPeers(), 2200);
+                        }
+
+                        @Override
+                        public void onUnavailable() {
+                            super.onUnavailable();
+                            joiningHotspot = false;
+                            joinStatus = "হটস্পটে যুক্ত হওয়া যায়নি — আবার চেষ্টা করুন";
+                            toast(joinStatus);
+                        }
+
+                        @Override
+                        public void onLost(Network network) {
+                            super.onLost(network);
+                            try {
+                                cm.bindProcessToNetwork(null);
+                            } catch (Exception ignored) {}
+                        }
+                    };
+                    hotspotJoinCallback = cb;
+                    cm.requestNetwork(req, cb);
+                } else {
+                    WifiManager wm = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                    if (wm == null) {
+                        joiningHotspot = false;
+                        joinStatus = "সংযোগ করা যায়নি";
+                        return;
+                    }
+                    if (!wm.isWifiEnabled()) {
+                        @SuppressWarnings("deprecation")
+                        boolean enabled = wm.setWifiEnabled(true);
+                        if (!enabled) {
+                            joiningHotspot = false;
+                            joinStatus = "সংযোগ চালু করা যায়নি";
+                            return;
+                        }
+                    }
+                    @SuppressWarnings("deprecation")
+                    WifiConfiguration wc = new WifiConfiguration();
+                    wc.SSID = "\"" + cleanSsid + "\"";
+                    if (!cleanPass.isEmpty()) {
+                        wc.preSharedKey = "\"" + cleanPass + "\"";
+                    } else {
+                        wc.allowedKeyManagement.set(WifiConfiguration.KeyMgmt.NONE);
+                    }
+                    @SuppressWarnings("deprecation")
+                    int netId = wm.addNetwork(wc);
+                    if (netId >= 0) {
+                        @SuppressWarnings("deprecation")
+                        boolean ok = wm.enableNetwork(netId, true);
+                        joiningHotspot = false;
+                        joinStatus = ok ? ("যুক্ত হয়েছে: " + cleanSsid) : "হটস্পটে যুক্ত হওয়া যায়নি";
+                        if (ok) {
+                            start();
+                            mainHandler.postDelayed(() -> scanNearbyPeers(), 1800);
+                        }
+                    } else {
+                        joiningHotspot = false;
+                        joinStatus = "হটস্পট কনফিগার করা যায়নি";
+                    }
+                }
+            } catch (Exception e) {
+                joiningHotspot = false;
+                joinStatus = "হটস্পটে যুক্ত হতে সমস্যা হয়েছে";
+                toast(joinStatus);
+            }
+        });
+        return true;
+    }
+
+    public void disconnectJoinedHotspot() {
+        joiningHotspot = false;
+        joinStatus = "";
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm != null) {
+                    try { cm.bindProcessToNetwork(null); } catch (Exception ignored) {}
+                    if (hotspotJoinCallback != null) {
+                        try { cm.unregisterNetworkCallback(hotspotJoinCallback); } catch (Exception ignored) {}
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        hotspotJoinCallback = null;
+    }
+
     private String escapeWifiQr(String s) {
         if (s == null) return "";
         return s.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace(":", "\\:");
@@ -1309,6 +1445,8 @@ public class PhoneKhatiShareServer {
             hotspot.put("ssid", hotspotSsid);
             hotspot.put("password", hotspotPassword);
             hotspot.put("error", hotspotError);
+            hotspot.put("joining", joiningHotspot);
+            hotspot.put("joinStatus", joinStatus);
             String wifiQr = (!hotspotSsid.isEmpty())
                 ? ("WIFI:T:WPA;S:" + escapeWifiQr(hotspotSsid) + ";P:" + escapeWifiQr(hotspotPassword) + ";;")
                 : "";

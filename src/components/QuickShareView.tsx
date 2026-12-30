@@ -27,6 +27,7 @@ import {
   Settings,
   CheckCircle2,
   Radio,
+  Camera,
 } from 'lucide-react';
 import {
   InstalledAppInfo,
@@ -36,6 +37,8 @@ import {
   addNativeInstalledAppApk,
   clearNativeSharedFiles,
   connectNativeSharePeer,
+  connectNativeToHotspot,
+  disconnectNativeJoinedHotspot,
   fetchNativePeerFiles,
   isRunningInNativeApk,
   listNativeInstalledApps,
@@ -56,6 +59,7 @@ import {
   stopNativeShareServer,
   triggerNativeRadarScan,
 } from '../utils/nativeBridge';
+import { QrScannerModal, ParsedQrResult } from './QrScannerModal';
 import appIconMark from '../assets/images/phonekhati_icon_mark.png';
 
 function formatBytes(bytes: number): string {
@@ -131,6 +135,7 @@ export function QuickShareView() {
   const [wifiQrDataUrl, setWifiQrDataUrl] = useState('');
   const [portalQrDataUrl, setPortalQrDataUrl] = useState('');
   const [showBrowserQr, setShowBrowserQr] = useState(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [copiedText, setCopiedText] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -334,25 +339,86 @@ export function QuickShareView() {
     setConnectedPeer(null);
     setPeerFiles([]);
     setShowBrowserQr(false);
+    setScannerOpen(false);
     setStage('home');
     if (isNative) {
+      disconnectNativeJoinedHotspot();
       stopNativeLocalHotspot();
       stopNativeShareServer();
       window.setTimeout(syncStatus, 250);
     }
   };
 
-  const handleConnectPeer = (peer: SharePeer, openPeerFiles: boolean) => {
-    setConnectedPeer(peer);
-    if (isNative) connectNativeSharePeer(peer.url);
-    setStage('studio');
-    if (openPeerFiles) {
-      setCategory('peer_files');
-      handleLoadPeerFiles(peer);
-    } else {
-      setCategory('apps');
-    }
-  };
+  const handleConnectPeer = useCallback(
+    (peer: SharePeer, openPeerFiles: boolean) => {
+      setConnectedPeer(peer);
+      if (isNative) connectNativeSharePeer(peer.url);
+      setStage('studio');
+      if (openPeerFiles) {
+        setCategory('peer_files');
+        handleLoadPeerFiles(peer);
+      } else {
+        setCategory('apps');
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [isNative],
+  );
+
+  const handleQrDetected = useCallback(
+    (res: ParsedQrResult) => {
+      setScannerOpen(false);
+      if (res.type === 'wifi') {
+        setStage('connect_receive');
+        if (!isNative) {
+          showToast(`হটস্পট QR পাওয়া গেছে: ${res.ssid} (Android APK-তে সরাসরি যুক্ত হবে)`);
+          return;
+        }
+        startNativeShareServer();
+        const started = connectNativeToHotspot(res.ssid, res.password);
+        if (started) {
+          showToast(`হটস্পটে যুক্ত হচ্ছে: ${res.ssid}...`);
+        } else {
+          showToast('হটস্পটে সরাসরি সংযোগ শুরু করা যায়নি');
+        }
+        window.setTimeout(syncStatus, 500);
+        return;
+      }
+
+      if (res.type === 'url' || (res.type === 'text' && looksLikeIpOrUrl(res.raw))) {
+        const target = res.type === 'url' ? res.url : res.raw;
+        if (!isNative) {
+          showToast(`লিংক পাওয়া গেছে: ${target}`);
+          return;
+        }
+        startNativeShareServer();
+        const out = connectNativeSharePeer(target);
+        syncStatus();
+        if (out.ok && out.url) {
+          const latest = readShareServerStatus();
+          const found = latest?.peers?.find((p) => p.url === out.url) || {
+            deviceId: out.url,
+            deviceName: target.replace(/^https?:\/\//i, '').split('/')[0],
+            model: '',
+            code: '----',
+            ip: target.replace(/^https?:\/\//i, '').split(':')[0],
+            port: 8787,
+            url: out.url,
+            sharedCount: 0,
+            lastSeenMs: Date.now(),
+            source: 'qr',
+          };
+          handleConnectPeer(found, true);
+        } else {
+          showToast(out.error || 'প্রেরক ফোনে পৌঁছানো যায়নি');
+        }
+        return;
+      }
+
+      showToast('প্রেরক ফোনের হটস্পট QR স্ক্যান করুন');
+    },
+    [isNative, syncStatus, handleConnectPeer],
+  );
 
   const handleDirectIpConnect = () => {
     const raw = radarSearch.trim();
@@ -618,6 +684,15 @@ export function QuickShareView() {
             </button>
           </div>
 
+          <button
+            type="button"
+            onClick={() => setScannerOpen(true)}
+            className="w-full min-h-[52px] rounded-2xl border border-cyan-500/40 bg-[#0C121B] hover:border-cyan-400 hover:bg-cyan-500/10 text-cyan-300 font-bold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+          >
+            <Camera className="w-4 h-4" />
+            ক্যামেরা দিয়ে QR স্ক্যান করে যুক্ত হোন
+          </button>
+
           <div className="rounded-2xl border border-slate-800/80 bg-[#0C121B] px-5 py-3.5 flex items-center justify-around text-center">
             <div>
               <div className="text-[11px] text-slate-400 flex items-center justify-center gap-1">
@@ -807,6 +882,29 @@ export function QuickShareView() {
             </button>
           </div>
 
+          <button
+            type="button"
+            onClick={() => setScannerOpen(true)}
+            className="w-full min-h-[48px] rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm inline-flex items-center justify-center gap-2 cursor-pointer shadow-[0_0_24px_rgba(16,185,129,0.22)] transition-colors"
+          >
+            <Camera className="w-4 h-4 stroke-[2.4]" />
+            ক্যামেরা দিয়ে প্রেরকের QR স্ক্যান করুন
+          </button>
+
+          {(hotspot?.joining || hotspot?.joinStatus) && (
+            <div
+              className={`rounded-xl border px-3.5 py-2.5 text-xs font-medium text-center ${
+                hotspot?.joining
+                  ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-200 animate-pulse'
+                  : hotspot?.joinStatus?.includes('যায়নি') || hotspot?.joinStatus?.includes('সমস্যা')
+                    ? 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+                    : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+              }`}
+            >
+              {hotspot?.joinStatus || 'হটস্পটে যুক্ত হচ্ছে...'}
+            </div>
+          )}
+
           <div className="flex justify-center">
             <div className="relative w-[228px] h-[228px]">
               <svg viewBox="0 0 220 220" className="w-full h-full">
@@ -897,14 +995,15 @@ export function QuickShareView() {
               ))}
             </div>
           ) : (
-            isNative && (
+            isNative &&
+            Boolean(hotspot?.joinStatus && (hotspot.joinStatus.includes('যায়নি') || hotspot.joinStatus.includes('সমস্যা'))) && (
               <button
                 type="button"
                 onClick={() => openNativeWifiSettings()}
-                className="w-full min-h-[40px] rounded-xl border border-slate-700 hover:border-emerald-500/40 text-xs text-slate-300 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                className="w-full min-h-[38px] rounded-xl border border-slate-700 hover:border-emerald-500/40 text-xs text-slate-400 hover:text-slate-200 inline-flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <Wifi className="w-3.5 h-3.5 text-emerald-400" />
-                প্রেরকের হটস্পটে যুক্ত হতে Wi-Fi খুলুন
+                ম্যানুয়ালি হটস্পটে যুক্ত হতে সেটিংস খুলুন
               </button>
             )
           )}
@@ -1160,6 +1259,12 @@ export function QuickShareView() {
           </div>
         </div>
       )}
+
+      <QrScannerModal
+        open={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onDetected={handleQrDetected}
+      />
     </div>
   );
 }

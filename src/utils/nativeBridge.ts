@@ -161,6 +161,8 @@ export interface ShareHotspotInfo {
   password: string;
   wifiQr: string;
   error: string;
+  joining?: boolean;
+  joinStatus?: string;
 }
 
 export interface ShareConnectedPeer {
@@ -247,6 +249,8 @@ interface PhoneKhatiNativeGlobal {
   removeSharedByPackage?: (packageName: string) => void;
   getAppIconDataUrl?: (packageName: string) => string;
   startReceiveMode?: () => boolean;
+  connectToHotspotWifi?: (ssid: string, password: string) => boolean;
+  disconnectJoinedHotspot?: () => void;
   speak?: (text: string) => void;
   stopSpeak?: () => void;
   savePngReport?: (dataUrl: string, fileName: string) => boolean;
@@ -730,4 +734,25 @@ export function startNativeReceiveMode(): boolean {
     }
   }
   return false;
+}
+
+export function connectNativeToHotspot(ssid: string, password: string): boolean {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.connectToHotspotWifi === 'function') {
+    try {
+      return Boolean(window.PhoneKhatiNative.connectToHotspotWifi(ssid, password));
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function disconnectNativeJoinedHotspot(): void {
+  if (typeof window !== 'undefined' && typeof window.PhoneKhatiNative?.disconnectJoinedHotspot === 'function') {
+    try {
+      window.PhoneKhatiNative.disconnectJoinedHotspot();
+    } catch {
+      // ignore
+    }
+  }
 }
